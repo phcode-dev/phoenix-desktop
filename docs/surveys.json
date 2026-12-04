@@ -1,11 +1,11 @@
 {
-  "newUser": null,
-  "powerUser": null,
+  "newUser": "https://feedback.phcode.dev/r/ladjrk",
+  "powerUser": "https://feedback.phcode.dev/r/GedVpZ",
   "newUserShowDelayMS": 1200000,
   "powerUserShowIntervalDays": 45,
   "browser": {
-    "newUser": null,
-    "powerUser": null,
+    "newUser": "https://feedback.phcode.dev/r/ladjrk",
+    "powerUser": "https://feedback.phcode.dev/r/GedVpZ",
     "newUserShowDelayMS": 1200000,
     "powerUserShowIntervalDays": 45
   }
