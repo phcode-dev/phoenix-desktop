@@ -1,3 +1,7 @@
+# Typos free version test
+
+`TYPOS_FREE_VERSION` in `config.json`: while `isExperimenting` is `true`, each new install gets A or B at random (`percentB` of every 100 get B) and keeps it; `false` gives everyone `finalVersion`. Change `id` to start a fresh round. The app side is `phoenix-pro/spell-grammar/SpellGrammarExperiment.js`.
+
 # AI dollar-value experiment — concluded
 
 The experiment was concluded on 2026-11-17 with **dollar values hidden by default**.
