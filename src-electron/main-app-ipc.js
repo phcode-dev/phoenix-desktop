@@ -80,7 +80,9 @@ function registerAppIpcHandlers() {
         console.log(`Spawning: ${command} ${args.join(' ')} (instance ${instanceId})`);
 
         const childProcess = spawn(command, args, {
-            stdio: ['pipe', 'pipe', 'pipe']
+            stdio: ['pipe', 'pipe', 'pipe'],
+            // windows: do not show a console window for the spawned process
+            windowsHide: true
         });
 
         const instance = { process: childProcess, terminated: false };

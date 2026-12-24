@@ -43,12 +43,12 @@ if (cliArg === 'tauri' || cliArg === 'electron') {
     console.error('Usage: npm run serve [tauri|electron] [--dist]');
     process.exit(1);
 } else {
-    // Auto-detect: Linux uses Electron, Windows/Mac use Tauri
-    target = (platform === "linux") ? "electron" : "tauri";
+    // Electron is the desktop shell in all platforms. Tauri is only available on request.
+    target = "electron";
 }
 
 // Warn about non-standard platform/target combinations
-const recommendedTarget = (platform === "linux") ? "electron" : "tauri";
+const recommendedTarget = "electron";
 if (target !== recommendedTarget) {
     const y = chalk.yellow;
     const b = chalk.bold.yellow;
@@ -113,5 +113,8 @@ if (target === "tauri") {
     writeFileSync(configDest, JSON.stringify(effectiveConfig, null, 2));
 
     console.log('Starting Electron...');
-    await execa("./src-electron/node_modules/.bin/electron", ["src-electron/main.js"], {stdio: "inherit"});
+    // Run the electron cli script with node, the `.bin/electron` shim is a `.cmd` file in windows
+    // that cannot be spawned directly.
+    const electronCli = resolve(electronDir, "node_modules", "electron", "cli.js");
+    await execa(process.execPath, [electronCli, "src-electron/main.js"], {stdio: "inherit"});
 }

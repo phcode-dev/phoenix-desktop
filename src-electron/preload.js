@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld('electronFSAPI', {
     tempDir: () => ipcRenderer.invoke('get-temp-dir'),
     appLocalDataDir: () => ipcRenderer.invoke('get-app-data-dir'),
     getWindowsDrives: () => ipcRenderer.invoke('get-windows-drives'),
+    getWindowsVolumes: () => ipcRenderer.invoke('get-windows-volumes'),
     showOpenDialog: (options) => ipcRenderer.invoke('show-open-dialog', options),
     showSaveDialog: (options) => ipcRenderer.invoke('show-save-dialog', options),
 
@@ -73,7 +74,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         const normalizedPath = platformPath.replace(/\\/g, '/');
         // Encode each path segment individually to preserve URL path structure (like Tauri's convertFileSrc)
         const encodedPath = normalizedPath.split('/').map(segment => encodeURIComponent(segment)).join('/');
-        return `asset://localhost${encodedPath}`;
+        // Windows paths start with a drive letter (C:/Users/..) and not with a slash. Without the slash, the
+        // drive letter becomes a part of the host name in the url and the path is lost.
+        const pathPrefix = encodedPath.startsWith('/') ? '' : '/';
+        return `asset://localhost${pathPrefix}${encodedPath}`;
     },
 
     // Set zoom factor on the webview (mirrors Tauri's zoom_window)
