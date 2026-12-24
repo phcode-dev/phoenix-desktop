@@ -1,6 +1,7 @@
 const { ipcMain } = require('electron');
 const crypto = require('crypto');
 const { assertTrusted } = require('./ipc-security');
+const { portTauriCredentialsOnce } = require('./tauri-cred-port');
 
 // Per-window AES trust map (mirrors Tauri's WindowAesTrust)
 // Uses webContents.id which persists across page reloads but changes when window is destroyed
@@ -15,6 +16,22 @@ try {
 }
 
 const PHOENIX_CRED_PREFIX = 'phcode_electron_';
+// USER is set in Linux and macOS, USERNAME in Windows.
+const CRED_ACCOUNT_NAME = process.env.USER || process.env.USERNAME || 'user';
+
+/**
+ * Windows and macOS: copies the credentials saved by the Tauri app to the Electron names, once.
+ * See tauri-cred-port.js. Does nothing in Linux.
+ * @param {string} appDataDir app data folder, a marker file there records that the port was tried
+ */
+function portTauriCredentials(appDataDir) {
+    return portTauriCredentialsOnce({
+        keytar,
+        electronPrefix: PHOENIX_CRED_PREFIX,
+        accountName: CRED_ACCOUNT_NAME,
+        appDataDir
+    });
+}
 
 function registerCredIpcHandlers() {
     // Trust window AES key - can only be called once per page load
@@ -75,7 +92,7 @@ function registerCredIpcHandlers() {
         // Check for empty string, null, or undefined - all become the marker
         const isEmpty = secretVal === '' || secretVal === null || secretVal === undefined;
         const valueToStore = isEmpty ? EMPTY_CREDENTIAL_MARKER : secretVal;
-        await keytar.setPassword(service, process.env.USER || 'user', valueToStore);
+        await keytar.setPassword(service, CRED_ACCOUNT_NAME, valueToStore);
     });
 
     // Get credential (encrypted with window's AES key)
@@ -93,7 +110,7 @@ function registerCredIpcHandlers() {
         }
 
         const service = PHOENIX_CRED_PREFIX + scopeName;
-        const account = process.env.USER || 'user';
+        const account = CRED_ACCOUNT_NAME;
         let credential = await keytar.getPassword(service, account);
         if (credential === null || credential === undefined) {
             return null;
@@ -124,7 +141,7 @@ function registerCredIpcHandlers() {
             throw new Error('keytar module not available.');
         }
         const service = PHOENIX_CRED_PREFIX + scopeName;
-        const deleted = await keytar.deletePassword(service, process.env.USER || 'user');
+        const deleted = await keytar.deletePassword(service, CRED_ACCOUNT_NAME);
         // Match Tauri's behavior: throw if credential didn't exist
         if (!deleted) {
             throw new Error('No matching entry found in secure storage');
@@ -148,4 +165,4 @@ function clearTrustOnNavigation(webContentsId, windowLabel) {
     }
 }
 
-module.exports = { registerCredIpcHandlers, cleanupWindowTrust, clearTrustOnNavigation };
+module.exports = { portTauriCredentials, registerCredIpcHandlers, cleanupWindowTrust, clearTrustOnNavigation };
