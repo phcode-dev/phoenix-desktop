@@ -17,11 +17,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.85.1
-
       - name: npm install ci deps
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,7 +44,7 @@ jobs:
           npm ci
           npm run releaseDistTestDebug
 
-      - name: Run tauri unit tests in windows
+      - name: Run unit tests in windows
         # GUI apps in windows doesn't log on console. so we capture the output to a text file and print it, then fail on error.
         uses: nick-fields/retry@v3
         id: windowsRunUnit
@@ -57,63 +52,63 @@ jobs:
         with:
           timeout_minutes: 12
           max_attempts: 3
-          command: .\src-tauri\target\debug\phoenix-test.exe --run-tests=unit -q > output-unit.txt 2>&1
+          command: .\src-electron\dist\phoenix-test-runner\phoenix-test-runner.exe --run-tests=unit -q > output-unit.txt 2>&1
           shell: cmd
 
       - name: Print windows unit test output to console
         run: type output-unit.txt
         shell: cmd
 
-      - name: Run tauri integration tests in windows
+      - name: Run integration tests in windows
         uses: nick-fields/retry@v3
         id: windowsRunIntegration
         continue-on-error: true
         with:
-          timeout_minutes: 12
+          timeout_minutes: 20
           max_attempts: 3
-          command: .\src-tauri\target\debug\phoenix-test.exe --run-tests=integration -q > output-integration.txt 2>&1
+          command: .\src-electron\dist\phoenix-test-runner\phoenix-test-runner.exe --run-tests=integration -q > output-integration.txt 2>&1
           shell: cmd
 
       - name: Print windows integration test output to console
         run: type output-integration.txt
         shell: cmd
 
-      - name: Run tauri mainview tests in windows
+      - name: Run mainview tests in windows
         uses: nick-fields/retry@v3
         id: windowsRunMainview
         continue-on-error: true
         with:
           timeout_minutes: 12
           max_attempts: 3
-          command: .\src-tauri\target\debug\phoenix-test.exe --run-tests=mainview -q > output-mainview.txt 2>&1
+          command: .\src-electron\dist\phoenix-test-runner\phoenix-test-runner.exe --run-tests=mainview -q > output-mainview.txt 2>&1
           shell: cmd
 
       - name: Print windows mainview test output to console
         run: type output-mainview.txt
         shell: cmd
 
-      - name: Run tauri livepreview tests in windows
+      - name: Run livepreview tests in windows
         uses: nick-fields/retry@v3
         id: windowsRunLivepreview
         continue-on-error: true
         with:
           timeout_minutes: 12
           max_attempts: 3
-          command: .\src-tauri\target\debug\phoenix-test.exe --run-tests=livepreview -q > output-livepreview.txt 2>&1
+          command: .\src-electron\dist\phoenix-test-runner\phoenix-test-runner.exe --run-tests=livepreview -q > output-livepreview.txt 2>&1
           shell: cmd
 
       - name: Print windows livepreview test output to console
         run: type output-livepreview.txt
         shell: cmd
 
-      - name: Run tauri LegacyInteg tests in windows
+      - name: Run LegacyInteg tests in windows
         uses: nick-fields/retry@v3
         id: windowsRunLegacyInteg
         continue-on-error: true
         with:
           timeout_minutes: 30
           max_attempts: 3
-          command: .\src-tauri\target\debug\phoenix-test.exe --run-tests=LegacyInteg -q > output-LegacyInteg.txt 2>&1
+          command: .\src-electron\dist\phoenix-test-runner\phoenix-test-runner.exe --run-tests=LegacyInteg -q > output-LegacyInteg.txt 2>&1
           shell: cmd
 
       - name: Print windows LegacyInteg test output to console

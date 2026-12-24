@@ -22,8 +22,8 @@ if (args.includes('electron')) {
 } else if (args.includes('tauri')) {
     target = 'tauri';
 } else {
-    // Auto-detect: Linux uses Electron, Windows/Mac use Tauri
-    target = (platform === 'linux') ? 'electron' : 'tauri';
+    // Electron is the desktop shell in all platforms. Tauri is only built on request.
+    target = 'electron';
 }
 
 // Print build info
@@ -34,7 +34,7 @@ console.log(chalk.gray(`  npm run releaseDistTest -- tauri      # Force Tauri bu
 console.log(chalk.gray(`  npm run releaseDistTest -- electron   # Force Electron build\n`));
 
 // Warn about non-standard platform/target combinations
-const recommendedTarget = (platform === 'linux') ? 'electron' : 'tauri';
+const recommendedTarget = 'electron';
 if (target !== recommendedTarget) {
     const y = chalk.yellow;
     const b = chalk.bold.yellow;
@@ -51,6 +51,9 @@ if (target !== recommendedTarget) {
     console.warn(y('║') + y(pad(line2)) + y('║'));
     console.warn(y(`╚${border}╝\n`));
 }
+
+// the app name of the windows and macOS test runner build, see build:dirForTest in src-electron/package.json
+const TEST_RUNNER_NAME = 'phoenix-test-runner';
 
 function run(cmd, options = {}) {
     console.log(chalk.blue(`> ${cmd}`));
@@ -165,7 +168,7 @@ function createElectronConfig() {
 }
 
 function buildElectron() {
-    console.log(chalk.cyan('\n=== Building Electron AppImage (dist-test) ===\n'));
+    console.log(chalk.cyan('\n=== Building Electron test runner (dist-test) ===\n'));
     setupSrcNode('src-electron');
     createElectronConfig();
 
@@ -177,9 +180,54 @@ function buildElectron() {
     run(`shx rm -rf "${phoenixDistDest}"`);
     run(`shx cp -r "${phoenixDistTestSrc}" "${phoenixDistDest}"`);
 
-    // Build AppImage
-    console.log('Building AppImage...');
-    run('npm run build:appimageForTest', { cwd: join(projectRoot, 'src-electron') });
+    const electronDir = join(projectRoot, 'src-electron');
+    if (platform === 'linux') {
+        console.log('Building AppImage...');
+        run('npm run build:appimageForTest', { cwd: electronDir });
+        return;
+    }
+    buildElectronTestRunnerDir(electronDir);
+}
+
+/**
+ * Windows and macOS: builds the test runner as an unpacked app folder. No installer and no code signing,
+ * the tests only need something that runs. In windows the exe is also left without icon and version info
+ * (signAndEditExecutable=false): editing it makes electron-builder unpack its winCodeSign tools, which has
+ * symbolic links in it and so fails for a user who is not allowed to create them. The result is moved to a fixed place, so that the workflows do
+ * not depend on how electron-builder names its output folder (it has the architecture in it):
+ *
+ *   windows: src-electron/dist/phoenix-test-runner/phoenix-test-runner.exe
+ *   macOS:   src-electron/dist/phoenix-test-runner/phoenix-test-runner.app/Contents/MacOS/phoenix-test-runner
+ */
+function buildElectronTestRunnerDir(electronDir) {
+    const distDir = join(electronDir, 'dist');
+    const finalDir = join(distDir, TEST_RUNNER_NAME);
+    const isUnpackedAppDir = name => /^(win|mac)(-[a-z0-9]+)?(-unpacked)?$/.test(name) &&
+        fs.statSync(join(distDir, name)).isDirectory();
+    console.log('Building the unpacked test runner app...');
+    fs.rmSync(finalDir, { recursive: true, force: true });
+    // an unpacked app left from an earlier build must not be taken for this one
+    for (const name of (fs.existsSync(distDir) ? fs.readdirSync(distDir) : []).filter(isUnpackedAppDir)) {
+        fs.rmSync(join(distDir, name), { recursive: true, force: true });
+    }
+    run('npm run build:dirForTest', {
+        cwd: electronDir,
+        // do not look for a signing certificate in the machine
+        env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+    });
+    // win-unpacked, win-arm64-unpacked, mac, mac-arm64 ...
+    const outputDirName = fs.readdirSync(distDir).find(isUnpackedAppDir);
+    if (!outputDirName) {
+        throw new Error(`No unpacked app folder found in ${distDir}. It has: ${fs.readdirSync(distDir).join(', ')}`);
+    }
+    fs.renameSync(join(distDir, outputDirName), finalDir);
+    const executable = (platform === 'win')
+        ? join(finalDir, `${TEST_RUNNER_NAME}.exe`)
+        : join(finalDir, `${TEST_RUNNER_NAME}.app`, 'Contents', 'MacOS', TEST_RUNNER_NAME);
+    if (!fs.existsSync(executable)) {
+        throw new Error(`Test runner executable not found at ${executable}`);
+    }
+    console.log(chalk.green(`Test runner: ${executable}`));
 }
 
 async function main() {
