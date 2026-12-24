@@ -6,7 +6,8 @@
  * updating the source library. Only add new Phoenix-specific handlers to main-window-ipc.js.
  */
 
-const { ipcMain, dialog, BrowserWindow } = require('electron');
+const { app, ipcMain, dialog, BrowserWindow } = require('electron');
+const { execFile } = require('child_process');
 const path = require('path');
 const fsp = require('fs/promises');
 const os = require('os');
@@ -46,12 +47,216 @@ function getAppDataDir() {
     return appDataDir + path.sep;
 }
 
+// ---- Windows drive letters ----
+// fsutil reads the drive letters assigned in windows without touching the drives, so it cannot stall on a
+// disconnected network drive or a sleeping disk. Probing the drive letters is only the fallback.
+const WINDOWS_DRIVES_CACHE_MS = 5000;
+// fsutil can be slow to start the first time in a slow or busy machine (Eg. at boot). So if it has not answered
+// in the soft timeout, we start probing the drive letters and answer with whichever comes first. fsutil is not
+// waited upon, but it is left running till the hard timeout and its response is cached for the next calls.
+const FSUTIL_SOFT_TIMEOUT_MS = 2000;
+const FSUTIL_HARD_TIMEOUT_MS = 20000;
+// when probing, we answer with the drive letters that responded within this time. If none has responded by then,
+// we wait for the first one that does, but never longer than the hard timeout.
+const DRIVE_PROBE_TIMEOUT_MS = 2000;
+const DRIVE_PROBE_HARD_TIMEOUT_MS = 20000;
+let _windowsDrivesCache = null; // {drives: ['C', 'D'], time: <ms>} from the last successful fsutil call
+let _fsutilInFlight = null; // promise of the fsutil call that is running now, if any
+
+function _getWindowsDrivesWithFsutil() {
+    return new Promise((resolve, reject) => {
+        const fsutilPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'fsutil.exe');
+        execFile(fsutilPath, ['fsinfo', 'drives'], {timeout: FSUTIL_HARD_TIMEOUT_MS, windowsHide: true}, (err, stdout) => {
+            if (err) {
+                reject(err);
+                return;
+            }
+            // output is like `Drives: C:\ D:\ E:\`. The label is localized and some windows versions separate
+            // the drives with null chars instead of spaces, so we just pick every `<letter>:\`
+            const drives = [];
+            for (const match of `${stdout}`.matchAll(/([A-Za-z]):\\/g)) {
+                const letter = match[1].toUpperCase();
+                if (!drives.includes(letter)) {
+                    drives.push(letter);
+                }
+            }
+            if (!drives.length) {
+                reject(new Error(`Could not read drive letters from fsutil output: ${stdout}`));
+                return;
+            }
+            resolve(drives.sort());
+        });
+    });
+}
+
+function _getWindowsDrivesByProbing() {
+    return new Promise(resolve => {
+        const found = [];
+        let pending = 26, timedOut = false, done = false;
+        function finish() {
+            if (!done) {
+                done = true;
+                clearTimeout(timer);
+                clearTimeout(hardTimer);
+                resolve(found.slice().sort());
+            }
+        }
+        const hardTimer = setTimeout(finish, DRIVE_PROBE_HARD_TIMEOUT_MS);
+        // All letters are checked in parallel. A slow letter (Eg. a disconnected network drive) is left out.
+        const timer = setTimeout(() => {
+            timedOut = true;
+            if (found.length) {
+                finish();
+            }
+        }, DRIVE_PROBE_TIMEOUT_MS);
+        for (let i = 65; i <= 90; i++) { // A-Z
+            const letter = String.fromCharCode(i);
+            fsp.access(`${letter}:\\`).then(() => {
+                if (!done) {
+                    found.push(letter);
+                }
+            }, () => {
+                // the drive doesn't exist or is not accessible
+            }).then(() => {
+                pending--;
+                if (!pending || (timedOut && found.length)) {
+                    finish();
+                }
+            });
+        }
+    });
+}
+
+// Runs fsutil and caches its response. Only one fsutil runs at a time, callers share the one in flight.
+function _getWindowsDrivesWithFsutilCached() {
+    if (!_fsutilInFlight) {
+        _fsutilInFlight = _getWindowsDrivesWithFsutil().then(drives => {
+            _windowsDrivesCache = {drives, time: Date.now()};
+            return drives;
+        }).finally(() => {
+            _fsutilInFlight = null;
+        });
+        // it may fail after we stopped waiting for it at the soft timeout
+        _fsutilInFlight.catch(() => {});
+    }
+    return _fsutilInFlight;
+}
+
+/**
+ * Gets the windows drive letters as an array of upper case letters. Eg. ['C', 'D'].
+ * The fsutil response is cached for up to 5 seconds.
+ */
+async function _getWindowsDriveLetters() {
+    if (_windowsDrivesCache && (Date.now() - _windowsDrivesCache.time) < WINDOWS_DRIVES_CACHE_MS) {
+        return [..._windowsDrivesCache.drives];
+    }
+    const fsutilPromise = _getWindowsDrivesWithFsutilCached();
+    let softTimer, fsutilFailed = false;
+    const softTimeout = new Promise(resolve => {
+        softTimer = setTimeout(() => resolve(null), FSUTIL_SOFT_TIMEOUT_MS);
+    });
+    try {
+        const drives = await Promise.race([fsutilPromise, softTimeout]);
+        if (drives) {
+            return [...drives];
+        }
+        console.error('fsutil is taking long to get windows drives, probing drive letters for now.');
+    } catch (err) {
+        fsutilFailed = true;
+        console.error('Failed to get windows drives with fsutil, falling back to probing drive letters:', err);
+    } finally {
+        clearTimeout(softTimer);
+    }
+    const probePromise = _getWindowsDrivesByProbing();
+    if (fsutilFailed) {
+        return probePromise;
+    }
+    // fsutil is still running. Use its response if it lands before the probe is done.
+    const drives = await Promise.race([probePromise, fsutilPromise.catch(() => probePromise)]);
+    return [...drives];
+}
+
+const MOUNTVOL_TIMEOUT_MS = 10000;
+
+/**
+ * Lists the GUIDs of the volumes that have no drive letter and are not mounted into any folder, with
+ * `mountvol`. Such volumes can only be reached with a volume GUID path: `\\?\Volume{GUID}\`.
+ * mountvol prints each volume followed by its mount points, or by a (localized) message if it has none:
+ *     \\?\Volume{5546ef49-64fd-4283-9665-20a241361d81}\
+ *         C:\
+ *     \\?\Volume{fec5e6ef-5d97-4c7f-bbd7-5e01dd707c28}\
+ *         *** NO MOUNT POINTS ***
+ * It works without elevation and took about 40ms.
+ * @returns {Promise<string[]>} volume GUIDs without the braces
+ */
+function _getWindowsVolumesWithoutMountPoints() {
+    return new Promise((resolve, reject) => {
+        const mountvolPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'mountvol.exe');
+        execFile(mountvolPath, [], {windowsHide: true, timeout: MOUNTVOL_TIMEOUT_MS}, (err, stdout) => {
+            if (err) {
+                reject(err);
+                return;
+            }
+            const volumes = [];
+            let currentVolume = null;
+            for (const line of String(stdout).split(/\r?\n/)) {
+                const volumeMatch = /^\s*\\\\\?\\Volume\{([0-9a-fA-F-]+)\}\\\s*$/.exec(line);
+                if (volumeMatch) {
+                    currentVolume = {guid: volumeMatch[1], hasMountPoint: false};
+                    volumes.push(currentVolume);
+                } else if (currentVolume && /^\s+[A-Za-z]:\\/.test(line)) {
+                    currentVolume.hasMountPoint = true;
+                }
+            }
+            resolve(volumes.filter(volume => !volume.hasMountPoint).map(volume => volume.guid));
+        });
+    });
+}
+
+/**
+ * The name and type of a directory entry for `readdir` with `withFileTypes`. The type comes from the directory
+ * listing itself, so nothing else is read for the entry. Only for a symbolic link, we read what it points to, so
+ * that a link to a directory can be used as a directory. A link whose target cannot be read is neither.
+ * @param {string} dirPath
+ * @param {fs.Dirent} dirent
+ * @returns {Promise<{name: string, isFile: boolean, isDirectory: boolean, isSymbolicLink: boolean}>}
+ */
+function _getDirentType(dirPath, dirent) {
+    const entryType = {
+        name: dirent.name,
+        isFile: dirent.isFile(),
+        isDirectory: dirent.isDirectory(),
+        isSymbolicLink: dirent.isSymbolicLink()
+    };
+    if (!entryType.isSymbolicLink) {
+        return Promise.resolve(entryType);
+    }
+    return fsp.stat(path.join(dirPath, dirent.name))
+        .then(targetStat => {
+            entryType.isFile = targetStat.isFile();
+            entryType.isDirectory = targetStat.isDirectory();
+            return entryType;
+        })
+        .catch(() => entryType);
+}
+
 function registerFsIpcHandlers() {
     // Directory APIs
     ipcMain.handle('get-documents-dir', (event) => {
         assertTrusted(event);
-        // Match Tauri's documentDir which ends with a trailing slash
-        return path.join(os.homedir(), 'Documents') + path.sep;
+        // Match Tauri's documentDir, which ends with a trailing slash.
+        // Windows and macOS: ask the OS, as the Tauri app did. In Windows the Documents folder is a known
+        // folder that can be moved (Eg. into OneDrive), so it is not always `<home>/Documents`.
+        // Linux keeps `<home>/Documents`, which is what the Electron app has always used there.
+        let documentsDir = path.join(os.homedir(), 'Documents');
+        if (process.platform === 'win32' || process.platform === 'darwin') {
+            try {
+                documentsDir = app.getPath('documents');
+            } catch (err) {
+                console.error('Could not get the documents folder from the OS, using the default:', err);
+            }
+        }
+        return documentsDir.endsWith(path.sep) ? documentsDir : documentsDir + path.sep;
     });
 
     ipcMain.handle('get-home-dir', (event) => {
@@ -77,19 +282,16 @@ function registerFsIpcHandlers() {
         if (process.platform !== 'win32') {
             return null;
         }
-        // On Windows, check which drive letters exist by testing A-Z
-        const drives = [];
-        for (let i = 65; i <= 90; i++) { // A-Z
-            const letter = String.fromCharCode(i);
-            const drivePath = `${letter}:\\`;
-            try {
-                await fsp.access(drivePath);
-                drives.push(letter);
-            } catch {
-                // Drive doesn't exist
-            }
-        }
+        const drives = await _getWindowsDriveLetters();
         return drives.length > 0 ? drives : null;
+    });
+
+    ipcMain.handle('get-windows-volumes', async (event) => {
+        assertTrusted(event);
+        if (process.platform !== 'win32') {
+            return [];
+        }
+        return _getWindowsVolumesWithoutMountPoints();
     });
 
     // Dialogs
@@ -112,7 +314,7 @@ function registerFsIpcHandlers() {
         assertTrusted(event);
         return fsResult(
             fsp.readdir(dirPath, { withFileTypes: true })
-                .then(entries => entries.map(e => ({ name: e.name, isDirectory: e.isDirectory() })))
+                .then(entries => Promise.all(entries.map(entry => _getDirentType(dirPath, entry))))
         );
     });
 

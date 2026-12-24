@@ -1,6 +1,7 @@
 const { app, BrowserWindow, protocol, Menu, ipcMain, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 
 // Suppress Electron's noisy "Failed to load URL" stderr messages for subframe load failures
 const originalStderrWrite = process.stderr.write.bind(process.stderr);
@@ -14,11 +15,18 @@ process.stderr.write = (chunk, encoding, callback) => {
 
 const { registerAppIpcHandlers, terminateAllProcesses, filterCliArgs } = require('./main-app-ipc');
 const { registerFsIpcHandlers, getAppDataDir } = require('./main-fs-ipc');
-const { registerCredIpcHandlers } = require('./main-cred-ipc');
+const { registerCredIpcHandlers, portTauriCredentials } = require('./main-cred-ipc');
 const { registerWindowIpcHandlers, registerWindow, setOnAllWindowsClosed } = require('./main-window-ipc');
 const { assertTrusted } = require('./ipc-security');
 const { getWindowOptions, trackWindowState, DEFAULTS } = require('./window-state');
 const { phoenixLoadURL, gaMetricsURL, version, productName } = require('./config');
+
+// Windows: Chromium marks a window that is covered by other windows (or shown on a locked or disconnected
+// display) as hidden and stops rendering it. Linux has no such detection, and the WebView2 based Tauri app did
+// not do this. A covered Phoenix window must keep its live preview, timers and tests running, so turn it off.
+if (process.platform === 'win32') {
+    app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+}
 
 // Handle --version / -v flag before any Electron initialization
 if (process.argv.includes('-v') || process.argv.includes('--version')) {
@@ -66,12 +74,14 @@ if (!gotTheLock) {
     return;
 }
 
+const PHNODE_BIN_NAME = process.platform === 'win32' ? 'phnode.exe' : 'phnode';
+
 function getPhNodePath() {
     if (!app.isPackaged) {
-        return path.resolve(__dirname, 'bin', 'phnode');
+        return path.resolve(__dirname, 'bin', PHNODE_BIN_NAME);
     }
     // extraResources places files directly in resources/
-    return path.join(process.resourcesPath, 'bin', 'phnode');
+    return path.join(process.resourcesPath, 'bin', PHNODE_BIN_NAME);
 }
 
 function getSrcNodePath() {
@@ -109,6 +119,99 @@ async function createMetricsWindow() {
     // metricsWindow.webContents.openDevTools();
 }
 
+/**
+ * Windows and Linux have no native menu bar, Phoenix draws its own menus in the page.
+ * macOS always has an application menu. Without the Edit menu roles, cut/copy/paste/select all key
+ * shortcuts do not reach the page, and without the app and Window menus, hide/minimize shortcuts do not work.
+ * So in macOS we keep a minimal native menu. The View menu is left out on purpose, its reload and devtools
+ * shortcuts clash with Phoenix shortcuts.
+ */
+function setupApplicationMenu() {
+    if (process.platform !== 'darwin') {
+        Menu.setApplicationMenu(null);
+        return;
+    }
+    const template = [
+        {
+            label: productName,
+            submenu: [
+                { role: 'about' },
+                { type: 'separator' },
+                { role: 'services' },
+                { type: 'separator' },
+                { role: 'hide' },
+                { role: 'hideOthers' },
+                { role: 'unhide' },
+                { type: 'separator' },
+                {
+                    // Not the quit role: that would quit without asking the windows. Closing the windows
+                    // lets each Phoenix window run its close handler (unsaved changes prompt), and the app
+                    // quits when the last window is closed.
+                    label: `Quit ${productName}`,
+                    accelerator: 'Command+Q',
+                    click: () => {
+                        BrowserWindow.getAllWindows().forEach(win => {
+                            if (!win.isDestroyed() && win !== metricsWindow) {
+                                win.close();
+                            }
+                        });
+                    }
+                }
+            ]
+        },
+        {
+            label: 'Edit',
+            submenu: [
+                { role: 'undo' },
+                { role: 'redo' },
+                { type: 'separator' },
+                { role: 'cut' },
+                { role: 'copy' },
+                { role: 'paste' },
+                { role: 'pasteAndMatchStyle' },
+                { role: 'delete' },
+                { role: 'selectAll' }
+            ]
+        },
+        {
+            label: 'Window',
+            submenu: [
+                { role: 'minimize' },
+                { role: 'zoom' },
+                { role: 'togglefullscreen' },
+                { type: 'separator' },
+                { role: 'front' }
+            ]
+        }
+    ];
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+// The port normally takes a second or two, once. In macOS it can wait on a keychain prompt, the app should
+// not sit without a window for that long, so after this time the window opens and the port carries on.
+const CRED_PORT_MAX_WAIT_MS = 8000;
+
+/**
+ * Windows and macOS: ports the credentials of the Tauri app before the first window reads them, so a user
+ * coming from the Tauri app starts logged in. Tried only once ever, see tauri-cred-port.js.
+ */
+async function portTauriCredentialsBeforeFirstWindow(appDataDir) {
+    let timer;
+    try {
+        const port = portTauriCredentials(appDataDir).catch(err => {
+            console.error('Tauri credential port failed:', err);
+        });
+        const timeout = new Promise(resolve => {
+            timer = setTimeout(resolve, CRED_PORT_MAX_WAIT_MS);
+        });
+        await Promise.race([port, timeout]);
+    } catch (err) {
+        console.error('Tauri credential port failed:', err);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function createWindow() {
     // Get window options with restored state or defaults
     const windowOptions = getWindowOptions();
@@ -119,6 +222,8 @@ async function createWindow() {
         ...windowOptions,
         minWidth: DEFAULTS.minWidth,
         minHeight: DEFAULTS.minHeight,
+        // macOS: the click that activates an inactive window also reaches the page, as in the Tauri app.
+        acceptFirstMouse: true,
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             contextIsolation: true,
@@ -308,8 +413,7 @@ app.on('second-instance', (event, commandLine, workingDirectory) => {
 });
 
 app.whenReady().then(async () => {
-    // Remove default menu bar
-    Menu.setApplicationMenu(null);
+    setupApplicationMenu();
 
     // Register phtauri:// protocol for serving Phoenix files
     // In dev: serves from ../phoenix/ (URL includes /src/ prefix from config.json)
@@ -337,7 +441,7 @@ app.whenReady().then(async () => {
                 return new Response('Access denied', { status: 403 });
             }
 
-            return net.fetch(`file://${normalizedFilePath}`);
+            return net.fetch(pathToFileURL(normalizedFilePath).href);
         } catch (err) {
             console.error('phtauri protocol error:', err);
             return new Response('Not found', { status: 404 });
@@ -366,7 +470,7 @@ app.whenReady().then(async () => {
                 return new Response('Access denied', { status: 403, headers: { 'Access-Control-Allow-Origin': '*' } });
             }
 
-            const response = await net.fetch(`file://${normalizedRequested}`);
+            const response = await net.fetch(pathToFileURL(normalizedRequested).href);
             // Mirror Tauri's wry asset protocol: allow the phtauri:// app origin to XHR/fetch these files.
             const headers = new Headers(response.headers);
             headers.set('Access-Control-Allow-Origin', '*');
@@ -377,6 +481,7 @@ app.whenReady().then(async () => {
         }
     });
 
+    await portTauriCredentialsBeforeFirstWindow(appDataDir);
     await createMetricsWindow();
     await createWindow();
 });

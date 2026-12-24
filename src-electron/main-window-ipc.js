@@ -1,9 +1,9 @@
 const { ipcMain, BrowserWindow, shell, clipboard } = require('electron');
 const path = require('path');
-const { spawn } = require('child_process');
 const { cleanupWindowTrust, clearTrustOnNavigation } = require('./main-cred-ipc');
 const { isTrustedOrigin, updateTrustStatus, cleanupTrust, assertTrusted } = require('./ipc-security');
 const { DEFAULTS, trackWindowState } = require('./window-state');
+const { openUrlInWindowsBrowser } = require('./windows-browser-launcher');
 
 const PHOENIX_WINDOW_PREFIX = 'phcode-';
 const PHOENIX_EXTENSION_WINDOW_PREFIX = 'extn-';
@@ -144,9 +144,14 @@ function registerWindowIpcHandlers() {
             };
         }
 
+        if (fullscreen) {
+            // only set when asked: an explicit `fullscreen: false` disables the fullscreen button in macOS
+            windowConfig.fullscreen = true;
+        }
+
         const win = new BrowserWindow({
             ...windowConfig,
-            fullscreen: fullscreen || false,
+            acceptFirstMouse: true,
             resizable: resizable !== false,
             title: windowTitle || label,
             webPreferences
@@ -342,13 +347,16 @@ function registerWindowIpcHandlers() {
         await shell.openExternal(url);
     });
 
-    // Windows-only: open URL in specific browser (fire and forget)
+    // Windows-only: open a URL in the browser the user picked (Chrome, Firefox or Edge) and not in the default
+    // browser. Resolves to the browser that was started, or 'default' if that browser was not found and the
+    // default browser was used. See windows-browser-launcher.js for how the browser is found and why the
+    // shell does this in Windows.
     ipcMain.handle('open-url-in-browser-win', (event, url, browser) => {
         assertTrusted(event);
         if (process.platform !== 'win32') {
             throw new Error('open-url-in-browser-win is only supported on Windows');
         }
-        spawn('cmd', ['/c', 'start', browser, url], { shell: true, detached: true, stdio: 'ignore' });
+        return openUrlInWindowsBrowser(url, browser, (urlToOpen) => shell.openExternal(urlToOpen));
     });
 
     // Register close handler for current window
