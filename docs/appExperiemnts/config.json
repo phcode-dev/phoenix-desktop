@@ -2,5 +2,11 @@
     "SHOW_$_COSTS": {
         "isExperimenting": false,
         "finalValueEnable$": false
+    },
+    "TYPOS_FREE_VERSION": {
+        "id": "typos-free-1",
+        "isExperimenting": true,
+        "percentB": 50,
+        "finalVersion": "A"
     }
 }
