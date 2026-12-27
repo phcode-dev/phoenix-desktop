@@ -1,0 +1,487 @@
+# Electron port: build, signing, installers and auto update
+
+Handover brief for the agent that will implement this. It was written on 2026-12-25 against
+`phoenix-desktop` branch `ai` (commit `78c8fa4`) and the sibling `../phoenix` checkout, and
+revised on 2026-12-27 with the branch layout in 12. **Read 12 first: it is the first step.**
+
+## 1. Goal
+
+Windows and macOS now run on the Electron shell (`src-electron/`), but everything that builds,
+signs, packages, publishes and updates the Windows and macOS apps still goes through Tauri.
+Linux already ships as an Electron AppImage. Port the rest:
+
+1. Release builds for Windows and macOS come from Electron, in GitHub Actions.
+2. macOS: sign the external binaries, the app and the DMG, and notarize, as today.
+3. Keep the same app id and signing identity, so the keychain entries stay readable.
+4. "Open with" works on macOS and Windows.
+5. Windows also builds for ARM64.
+6. Windows gets a system wide (all users) install option. This is a long standing request.
+7. Auto update works on Windows and macOS (`phoenix` repo).
+8. **A user on the current Tauri build updates to the Electron build without doing anything.**
+
+Do not change the Linux build output. The Linux update flow stays the same except for the
+update JSON it reads (7).
+
+## 2. What was verified in CI (do not re-derive)
+
+These were run on GitHub runners on a throwaway branch that is now deleted.
+
+| Question | Result |
+| --- | --- |
+| Do the existing Apple secrets work with electron-builder? | Yes. `CSC_LINK=APPLE_CERTIFICATE`, `CSC_KEY_PASSWORD=APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD=APPLE_PASSWORD`, `APPLE_TEAM_ID`. electron-builder 26.18.0 found the Developer ID identity by itself, signed with hardened runtime, notarized and stapled the `.app`. Gatekeeper: "Notarized Developer ID". |
+| Is the signing identity the same as the Tauri app? | Yes. With `appId: io.phcode` the designated requirement of the Electron app is byte for byte the same as that of the released Tauri 5.5.13 app. This is what macOS checks for keychain access. |
+| Are nested external binaries signed? | Yes on macOS. `Contents/Resources/bin/phnode` was signed with the same identity, hardened runtime and the three entitlements from `entitlements.plist` (through `entitlementsInherit`), and it ran with JIT. |
+| Is the DMG signed? | **No.** electron-builder leaves the DMG unsigned and without a notarization ticket by default. See 5.2. |
+| Do the existing Azure secrets work with electron-builder? | Yes. A custom sign hook that calls `AzureSignTool` signed the app exe, `elevate.exe`, the uninstaller and the installer. The certificate thumbprint is the same as on the released Tauri installer. |
+| Windows ARM64? | electron-builder on `windows-latest` (x64) built and signed both `win-unpacked` and `win-arm64-unpacked`. |
+| System wide install? | Yes. NSIS with `oneClick: false`, `perMachine: false`, `allowElevation: true`: `Setup.exe /S /currentuser` installed to `%LOCALAPPDATA%\Programs\<productName>` (uninstall key in HKCU), `Setup.exe /S /allusers` installed to `C:\Program Files\<productName>` (uninstall key in HKLM). |
+| Can the old Tauri updater install an Electron `.app` on macOS? | **No.** It runs `cp -r`, which on macOS 15 follows symbolic links. A signed Electron app copied that way had 0 of its 14 symlinks left, grew from 939 MB to 1.5 GB and failed `codesign --verify` ("bundle format is ambiguous"). `cp -R` keeps it valid. See 7. |
+
+Observations from the same runs:
+
+- The sign hook is called twice for each file (once per hash). Sign only when
+  `configuration.hash === 'sha256'`, or set `signingHashAlgorithms: ['sha256']`.
+- One NSIS target with `arch: [x64, arm64]` makes one combined installer (280 MB for an empty
+  app). Build one installer per architecture.
+- The probe could not confirm that an exe in `extraResources` (`bin\phnode.exe`) is passed to
+  the sign hook. Check it, and sign `phnode.exe` yourself if it is not.
+- Electron's own DLLs (`ffmpeg.dll`, `libEGL.dll`, ...) are left unsigned. That is normal.
+  `signDlls` exists if wanted.
+
+Layout of the current Tauri install on Windows (5.5.13, silent install):
+
+```
+Install dir:   %LOCALAPPDATA%\Phoenix Code\   (Phoenix Code.exe, phnode.exe, uninstall.exe, src-node\)
+Uninstall key: HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Phoenix Code   (Publisher "phcode")
+Install key:   HKCU\Software\phcode\Phoenix Code   (default) = install dir
+Classes:       HKCU\Software\Classes\.js = phcodeJS, phcodeJS\shell\open\command, phcodeJS\shell\phcode ("Open with Phoenix Code")
+               HKCU\Software\Classes\Directory\shell\phcode ("Open as Phoenix Code project")
+```
+
+The Tauri uninstaller only deletes app data when its checkbox is ticked, so `uninstall.exe /S`
+keeps the user's data.
+
+The current Tauri app on macOS is `Phoenix Code.app`, flat (no frameworks, no symlinks),
+identifier `io.phcode`, with `Contents/MacOS/Phoenix Code` and `Contents/MacOS/phnode`.
+
+## 3. Current state
+
+### Tauri pipeline (to be replaced)
+
+- `.github/workflows/tauri-build-{dev,staging,prod}.yml`: on push to `dev` / `staging` / `prod`.
+  Creates a draft release, builds macOS (x64 and arm64 on `macos-15-intel`, with `src-node`
+  modules built on an arm64 runner) and Windows x64 with `tauri-apps/tauri-action`, builds the
+  Linux AppImage with Electron and signs it with minisign.
+- macOS: `src-build/mac/filesToSign` lists native files that are signed by hand before the
+  build. tauri-action signs and notarizes the app.
+- Windows: the certificate is in Azure Key Vault. `src-build/win/copy_sign_tool.exe` replaces
+  `signtool.exe` with `src-build/win/signtool.exe`, which reads `secrets.json` and runs
+  `AzureSignTool sign -kvu -kvi -kvt -kvs -kvc -tr ...`. None of this is needed with the
+  electron-builder sign hook.
+- `src-build/ci-setupDistFolders.js` sets the stage: product name, bundle identifier and update
+  endpoint in `tauri.conf.json`, `Info.plist` and `main.rs`. For Electron it only writes
+  `config-effective.json` and patches `productName` / `desktopName` for Linux.
+- `src-tauri/src/bundle/windows/nsis/installer.nsi` is the Tauri NSIS template plus
+  `SetupPhcode` / `un.CleanPhcode`, which write and remove the file association and context
+  menu registry entries. `src-build/win/reg_gen.js` generates those entries.
+- `src-tauri/Info.plist` has `CFBundleDocumentTypes` (the macOS "Open with" list).
+- `.github/workflows/updateNotification.{yml,js}`: when a release is published it reads the
+  `latest.json` that tauri-action uploaded, adds the Linux entry, writes
+  `docs/tauri/update-latest-*.json` and `docs/install.json`, and opens a PR. Merging `main` into
+  `update-notifications` publishes them at `https://updates.phcode.io/`.
+
+### Stage identity (keep exactly)
+
+| Stage | appId / bundle id | Product name | Update JSON file name |
+| --- | --- | --- | --- |
+| dev | `io.phcode.dev` | Phoenix Code Experimental Build | `update-latest-experimental-build.json` |
+| stage | `io.phcode.staging` | Phoenix Code Pre-release | `update-latest-pre-release.json` |
+| production | `io.phcode` | Phoenix Code | `update-latest-stable-prod.json` |
+
+Today the files are under `https://updates.phcode.io/tauri/`. Electron builds read the same
+file names under `https://updates.phcode.io/electron/` (12).
+
+`src-electron/electron-builder.yml` has `appId: io.phcode.dev` for every stage, and
+`productName` is the kebab-case Linux name. Both must be set per stage and per platform for
+Windows and macOS. The macOS bundle id must be the stage id above, or the keychain entries of
+the Tauri app will prompt or be unreadable. The macOS app must be named `<Product name>.app`.
+
+The app data folder already matches Tauri (`getAppDataDir` in `src-electron/main-fs-ipc.js`
+uses the identifier), and `src-electron/tauri-cred-port.js` already ports the Tauri keychain
+entries once. It relies on the same designated requirement to read them without a prompt.
+
+### Electron shell today
+
+- `electron-builder` `^24.13.3`, AppImage target only, `publish: null`.
+- Windows and macOS are built only as an unpacked test runner (`build:dirForTest`). The pull
+  request test workflows already use it.
+- `main.js` has `second-instance` handling. It has no `open-file` handler and no
+  `setAppUserModelId`.
+- `src-build/createDistRelease.js`, `createSrcRelease.js` and `createDistTestRelease.js` pick
+  Tauri for Windows and macOS unless told otherwise.
+- `src-build/downloadNodeBinary.js` and `getSideCarBinName` in `utils.js` do not know
+  Windows ARM64, and `phcode-dev/phnode` releases have no `win-arm64` asset
+  (they have darwin-arm64, darwin-x64, linux-arm64, linux-x64, win-x64).
+
+### Updater in `phoenix` (`src/extensionsIntegrated/appUpdater/`)
+
+- `main.js` is the Tauri updater. It is our own code, not Tauri's updater. It reads the update
+  JSON, takes `platforms["<os>-<arch>"].url` (`windows-x86_64`, `darwin-x86_64`,
+  `darwin-aarch64`), and downloads it with `src-node/installer/download-file.js`. Nothing
+  checks the `signature` field.
+  - Windows: the url is a zip with exactly one `.exe`. At quit,
+    `src-node/installer/launch-windows-installer.js` runs it with `/P`.
+  - macOS: the url is a `.app.tar.gz` with exactly one `.app`. At quit it runs `tar -xzf`,
+    `rm -r <current .app>` and `cp -r <new .app> <current .app>`. The commands are fixed in the
+    shell scope of `src-tauri/tauri.conf.json`.
+- `update-electron.js` is the Electron updater. Linux only: it runs the online installer script
+  at quit. On other platforms it logs "not yet implemented" and returns.
+- In Electron, `Phoenix.app.getPlatformArch()` returns `x64` / `arm64`, so the Electron keys
+  are `windows-x64`, `windows-arm64`, `darwin-x64`, `darwin-arm64`. They do not clash with the
+  Tauri keys, so one JSON file can serve both.
+- `shell.js` `setSingleInstanceCLIArgsHandler`: the Electron branch has a comment that the
+  macOS open with handling is not implemented.
+
+## 4. Does Electron have an auto update mechanism?
+
+- Built in `autoUpdater`: on macOS it is Squirrel.Mac. It needs a signed app and a `.zip` of
+  the app, checks the code signature of the update and swaps the app when it quits. On Windows
+  the built in module only works with Squirrel.Windows installers (and MSIX on recent
+  versions). It does not work with an NSIS installer.
+- `electron-updater` (from the electron-builder project): works with NSIS on Windows, including
+  elevation for an all users install, with zip plus Squirrel.Mac on macOS, and with AppImage.
+  It reads `latest.yml` / `latest-mac.yml`, checks sha512 and the Windows publisher, and can
+  download only changed blocks.
+
+**Use `electron-updater` for Windows and macOS.** Keep the Linux flow as it is. Details in 8.
+
+## 5. Build and signing
+
+Upgrade `electron-builder` to 26.x (26.18.0 was used in the probes). Replace the regex patching
+of `electron-builder.yml` with a config that is computed from `config-effective.json`
+(for example `electron-builder.config.js`): `appId`, `productName` and artifact names per stage
+and platform. Linux values must come out exactly as they are now.
+
+Artifact names must have no spaces. GitHub turns a space into a dot in an asset name, but
+electron-builder writes a hyphen in `latest.yml`, and the update then fails with a 404. Keep
+today's names so the website and `updateNotification.js` keep working:
+
+```
+Phoenix.Code_5.6.0_x64-setup.exe      Phoenix.Code_5.6.0_arm64-setup.exe
+Phoenix.Code_5.6.0_x64.dmg            Phoenix.Code_5.6.0_aarch64.dmg
+```
+
+`updateNotification.js` finds the stage from the asset name prefix
+(`Phoenix.Code.Experimental.Build`, `Phoenix.Code.Pre-release`), so keep those too.
+
+### 5.1 Workflows
+
+Replace the `build-tauri` job with native jobs, one per target. A native runner installs the
+right native modules for `src-node` and for `keytar`, so the trick of building `src-node` on
+another runner goes away.
+
+| Target | Runner |
+| --- | --- |
+| macOS arm64 | `macos-15` |
+| macOS x64 | `macos-15-intel` |
+| Windows x64 | `windows-latest` |
+| Windows arm64 | `windows-11-arm` |
+| Linux x64 | `ubuntu-22.04` (unchanged) |
+
+Keep the release flow: draft release, upload assets, `updateNotification` on publish. The three
+stage workflows differ only in names. Consider one reusable workflow.
+
+The Tauri workflows and `src-tauri/` live on in the `tauri` branch (12). Remove them from
+`main` only after that branch exists and the bridge release has been built from it.
+
+### 5.2 macOS
+
+- Targets: `dmg` and `zip` (the zip is what Squirrel.Mac installs), per architecture.
+- `hardenedRuntime: true`, `entitlements` and `entitlementsInherit` = `entitlements.plist`,
+  `notarize: true`, env vars as in the table in 2.
+- Signing walks the whole bundle, so `phnode` and the native files in `src-node` get signed.
+  Notarization fails on any unsigned binary, which makes it the check. Keep
+  `src-build/mac/filesToSign` as a list to verify against, and keep the step in
+  `makeSrcNode.js` that removes the JetBrains plugin (it has unsigned binaries in an archive).
+- DMG: set `dmg.sign: true`, then notarize and staple the DMG in a step after the build
+  (`xcrun notarytool submit --wait`, `xcrun stapler staple`). Fail the job if
+  `stapler validate` fails on the DMG.
+- Licence: the Tauri DMG shows `src-tauri/license/phoenix-eula`. Keep that.
+- Icons: `src-tauri/icons-mac/icon.icns`.
+- Pull request test builds must stay unsigned (`CSC_IDENTITY_AUTO_DISCOVERY=false`).
+
+### 5.3 Windows
+
+- NSIS: `oneClick: false`, `perMachine: false`, `allowElevation: true`. The installer then asks
+  "only for me" or "anyone who uses this computer". This is the system wide installer.
+  Per user stays the default.
+- Sign hook (`win.signtoolOptions.sign`), sha256 only:
+  `AzureSignTool sign -kvu $AZURE_KEY_VAULT_URI -kvi $AZURE_CLIENT_ID -kvt $AZURE_TENANT_ID -kvs $AZURE_CLIENT_SECRET -kvc $AZURE_CERT_NAME -tr http://timestamp.globalsign.com/tsa/advanced -td sha256 -fd sha256 <file>`.
+  Install it with `dotnet tool install --global AzureSignTool`. The certificate import step,
+  `copy_sign_tool.exe`, `signtool.exe` and `secrets.json` are not needed.
+- Licence page and the language list from `tauri.conf.json` (`nsis.license`, languages).
+- ARM64:
+  - Add a `win-arm64` asset to `phcode-dev/phnode` releases (Node publishes that build), then
+    teach `downloadNodeBinary.js` and `getSideCarBinName` about it.
+  - Check that every native dependency of `phoenix/src-node` has a Windows ARM64 build
+    (lmdb, msgpackr-extract, node-pty, sharp, the ripgrep in claude-code). Build on
+    `windows-11-arm` and run the test suite there.
+  - Add `windows_arm64` to `docs/install.json`. The website needs a change to use it.
+- Per user install folder: keep the Tauri folder, `%LOCALAPPDATA%\<Product name>` (owner
+  decision, so taskbar pins and shortcuts survive). The electron-builder default is
+  `%LOCALAPPDATA%\Programs\<Product name>`, so set `$INSTDIR` for the per user mode in the NSIS
+  include. Check that a silent install, an update through `electron-updater` and the
+  uninstaller all use that folder. The all users install stays in `C:\Program Files`.
+- Portable zip: releases have `Phoenix.Code_<v>_x64_windows_portable.zip`. Today the owner
+  makes it by hand: install the Tauri app, zip the installed folder, upload it to the release.
+  Make it in CI now: zip the signed unpacked app folder (electron-builder `zip` target or a zip
+  of `win-unpacked`) and upload it with the same name, for x64 and for arm64. A portable copy
+  has no installer entry, so in it the updater must not run the installer. Detect it (no
+  uninstaller next to the exe) and open the download page, as for a missing platform entry.
+
+### 5.4 Things to check in the shell
+
+- `app.getPath('userData')` and the single instance lock are derived from the app name. The
+  packaged `package.json` has `productName: "Phoenix Code Experimental Build"` for every stage,
+  so dev, staging and prod installs may share one profile and block each other. Check this on
+  Windows and macOS, and set the name or `userData` per stage before
+  `requestSingleInstanceLock()`. Do not change it on Linux, users have data there.
+- Windows: call `app.setAppUserModelId(<appId>)` so the taskbar and notifications match the
+  shortcut that NSIS creates.
+
+### 5.5 Local build scripts
+
+`createDistRelease.js`, `createSrcRelease.js` and `createDistTestRelease.js`: Electron on every
+platform. Add build scripts for Windows and macOS installers next to `build:appimage`. Update
+`README.md`, which still describes Tauri.
+
+## 6. Open with
+
+### macOS
+
+- Put the `CFBundleDocumentTypes` of `src-tauri/Info.plist` into `mac.extendInfo` (or
+  `fileAssociations`). The `file-scheme` URL type was only for the Tauri deep link plugin.
+- Finder sends `open-file` events, not arguments. Register `app.on('open-file')` in
+  `will-finish-launching`, call `event.preventDefault()`, and keep the paths in a queue until a
+  window asks for them. Mirror the Tauri contract: an IPC call that returns and clears the queue
+  (as `get_mac_deep_link_requests`) and an event to the windows when a file arrives while the
+  app runs.
+- `phoenix` `shell.js`, Electron branch of `setSingleInstanceCLIArgsHandler`: call the handler
+  with `["macOSEvent", path, ...]` and an empty cwd, as the Tauri branch does, including the
+  rule that only the primary window takes the queued files at start.
+- `window-all-closed` quits the app today, so `activate` has nothing to do. Leave that.
+
+### Windows
+
+- A file opened from Explorer arrives as an argument, at start (`get-cli-args`) or through
+  `second-instance`. Both exist. Only the registry entries are missing.
+- Add an NSIS include (`nsis.include`) with `customInstall` and `customUnInstall` that write and
+  remove what `SetupPhcode` / `un.CleanPhcode` do now, generated by `reg_gen.js`. Use `SHCTX`
+  in place of `HKCU`, so an all users install writes to HKLM, and the Electron exe path. Keep
+  the "Open with Phoenix Code" verb and `Directory\shell\phcode`.
+- In the same include, in `customInit`: if `HKCU\Software\phcode\<Product name>` exists, run
+  the Tauri `uninstall.exe /S _?=<dir>` and wait, then go on. The per user Electron install
+  goes into the same folder (5.3), so the Tauri files must be gone before the new files are
+  copied, and the Tauri uninstall key (`Uninstall\<Product name>`) and `HKCU\Software\phcode`
+  key must not be left behind: the Electron uninstall key is a GUID made from the appId, so
+  without this step Apps would list the app twice. This also covers a user who downloads the
+  new installer by hand. The Tauri uninstaller keeps the user's data in silent mode (see 2).
+  Check that pins and shortcuts to `<Product name>.exe` still work after the step, which
+  needs the Electron exe to have the same file name as the Tauri one.
+
+## 7. Tauri to Electron update (the bridge)
+
+Existing installs run the updater code that is inside them. That code cannot be changed, and on
+macOS it breaks an Electron app (`cp -r`, see 2). So go through one last Tauri release. The
+owner has accepted this two step update.
+
+The two lines publish to two folders (12): Tauri releases write `docs/tauri/`, Electron
+releases write `docs/electron/`. Nothing is hard coded to switch over. The bridge reads both.
+
+1. **Bridge release**, built from the `tauri` line and `prodTauri` (for example 5.5.14):
+   - `tauri.conf.json` shell scope and `appUpdater/main.js`: copy with `cp -R`.
+   - `launch-windows-installer.js`: run the installer with `/S /currentuser`.
+   - The update check fetches both JSON files, the `tauri/` one and the `electron/` one with the
+     same file name, and uses the one with the higher `version`. The Electron file is ignored
+     when it cannot be fetched (it does not exist at first), when it does not parse, or when
+     it has no entry for this platform. On equal versions the Tauri file wins.
+   - Put the same rule in `update-electron.js`, because the bridge release also builds the
+     Linux AppImage. That AppImage is then the bridge for Linux.
+   - Everything else as today. A later Tauri fix release works the same way and needs no
+     special care.
+2. **`docs/tauri/`** gets the bridge release through the normal flow and is then left alone.
+   It is the tombstone: every older install, on all three platforms, updates to the bridge.
+3. **`docs/electron/`**, written by every Electron release, has for each stage:
+   - the Tauri key names (`windows-x86_64`, `darwin-x86_64`, `darwin-aarch64`), for the bridge,
+     in the formats its code expects: a zip with only the Electron setup exe for Windows, and a
+     `.app.tar.gz` of the Electron app for macOS (made with `tar`, which keeps symlinks);
+   - the Electron keys (`windows-x64`, `windows-arm64`, `darwin-x64`, `darwin-arm64`) for 8;
+   - `linux-x86_64` as today.
+
+An old install then updates to the bridge release, and the bridge release updates to Electron
+once an Electron release with a higher version is published in `docs/electron/`. Both steps are
+the normal background update. Electron versions must always be higher than Tauri versions (12).
+
+The first Electron start then ports the keychain entries (`tauri-cred-port.js`), and the NSIS
+include removes the old Windows install.
+
+The Tauri line has no dev or staging build (owner decision), so the bridge exists for the
+production channel only:
+
+- Tauri installs of the dev and staging channels are not moved over. Their files in
+  `docs/tauri/` stay as they are, and those users install the Electron build by hand.
+- The chain cannot be tried on the dev channel, and it does not need production either. Test
+  it with the admin override file (`phoenix` `src/utils/SystemConfigOverride.js`, sample in
+  `src/extensionsIntegrated/appUpdater/unit-tests/localOverride.json`):
+  `phoenix_override_config.json` in the admin owned control folder sets `app_update_url`. The
+  released 5.5.13 build already honours it, so every step can be tested on a test machine
+  against mock JSON files served from localhost, pointing at the assets of the draft releases:
+  1. released Tauri build, `app_update_url` at a mock `tauri/` file that names the bridge;
+  2. bridge, with a mock `electron/` file that names the Electron draft;
+  3. Electron, with a mock `electron/` file that names a higher test version.
+  Run it on Windows x64, macOS x64, macOS arm64 and Linux, before the production Electron
+  JSON is merged to `update-notifications`.
+- The override has one update url today. The bridge reads two files, so add an overridable key
+  for the second one (for example `app_update_url_electron`) to `OVERRIDABLE_KEYS`, in the
+  bridge and on the Electron line. Without the override the second url is the first with
+  `/tauri/` replaced by `/electron/`. Linux also needs `app_update_linux_installer_url`, as the
+  sample explains. The file is read once per session and the boot check is throttled to 24 h,
+  so restart and use Help > Check for Updates.
+- On a real Mac, check that the first Electron start reads the Tauri keychain entries without
+  a prompt and that `codesign --verify --deep --strict` passes on the installed app.
+
+Linux: find out where the online installer script takes the AppImage from, and make sure it
+keeps working for both the bridge and the Electron releases.
+
+Web view storage (localStorage, IndexedDB) is not shared between WebView2 / WKWebView and
+Electron. Check that nothing the user would miss lives only there.
+
+## 8. Update for Electron on Windows and macOS
+
+Keep the update JSON as the single source: it gates the rollout (PR, then merge to
+`update-notifications`), carries the release notes and honours the admin override
+`app_update_url`. `update-electron.js` keeps its check, dialogs, "update on exit" and
+"What's New" logic for all platforms.
+
+- Add `electron-updater` to `src-electron`. In the main process expose IPC for: set feed,
+  check, download, progress and result events, and install on quit. Keep the
+  `set-update-scheduled` state for multiple windows.
+- Each Electron platform entry in the JSON carries the feed folder, for example
+  `"feed": "https://github.com/phcode-dev/phoenix-desktop/releases/download/prod-app-v5.6.0/"`.
+  The main process calls `setFeedURL({provider: 'generic', url: feed})`. The release holds the
+  yml files and blockmaps as assets, so no other hosting is needed.
+- Each build job makes its own `latest.yml` or `latest-mac.yml`, and they would overwrite each
+  other in the release. Rename them per architecture (`x64.yml`, `arm64.yml`, `x64-mac.yml`,
+  `arm64-mac.yml`) and set `autoUpdater.channel` to `process.arch`. Read the provider code of
+  the installed `electron-updater` to confirm that the channel name maps to these file names.
+- `autoDownload` follows the existing `autoUpdate` preference. `autoInstallOnAppQuit = true`.
+  The app quits through `app.exit()` in `gracefulShutdown`, which does not emit `before-quit`
+  or `will-quit`. Check that the install on quit still runs on that path. If it does not, call
+  `autoUpdater.quitAndInstall(true, false)` from the quit path when an update is ready.
+- Windows all users install: the update asks for elevation at quit. Test that case.
+- `electron-builder` needs a `publish` entry to write the yml files. Use a `generic`
+  placeholder and always build with `--publish never`. Leave Linux at `publish: null`.
+- `updateNotification.js` keeps reading a `latest.json` asset. tauri-action no longer makes
+  one for Electron releases, so the Electron workflow writes and uploads its own, in the same
+  shape, with `"isElectron": true` and the keys in 7. See 12 for what the flag selects. Add
+  `windows_arm64` to `install.json`.
+- `update-electron.js`: remove the Linux only guard, and branch: Linux as now, Windows and
+  macOS through the IPC above. If the JSON has no entry for the platform, open the download
+  page as now.
+
+## 9. Order of work
+
+1. Branch layout in 12, in both repos, before anything else. Check that a push to the phoenix
+   `tauri` branch still ends in a Tauri draft release from `prodTauri`.
+2. Electron build config per stage and platform, signed builds for all five targets in CI.
+3. Open with on both platforms, NSIS include (registry, removal of the Tauri install).
+4. Electron updater for Windows and macOS, `latest.json` from the Electron workflow, new
+   `updateNotification`. Dev and staging Electron releases can ship from here on.
+5. Bridge release from `prodTauri`. It needs the asset formats in 7 to be final, nothing else,
+   and can ship before any production Electron release exists.
+6. First production Electron release. Test the chain with the drafts (7), then merge the app
+   update PR, then the site links PR.
+7. Remove `src-tauri/`, the Tauri workflows and `src-build/win/*.exe` from `main`. Move the
+   icons, the licence and the plist content that are still needed out of `src-tauri/` first.
+
+## 10. Testing in the pipeline
+
+The owner allows a temporary branch with an on push workflow for pipeline tests, including
+signing with the real secrets. Delete the branch and the workflow when done. Never push to
+`prod` or `staging` without being asked. Do not print secrets or the Apple team id in logs.
+Do not add AI attribution trailers to commits.
+
+## 11. Decisions by the owner
+
+1. The two step update in 7 (old Tauri build, bridge Tauri build, Electron build) is accepted.
+2. Windows per user installs keep the old folder, `%LOCALAPPDATA%\<Product name>` (5.3).
+3. The portable zip was made by hand from the installed Tauri folder. It stays as a release
+   asset and is now made in CI (5.3).
+4. Two release lines with their own branches and their own update folders (12).
+5. The bridge reads both update JSON files and takes the higher version (7).
+6. No dev or staging build for the Tauri line. It is a stop gap for production only.
+7. App update and site links come as two pull requests (12).
+8. The update chain is tested with the admin override file and mock JSON files on localhost (7).
+9. Versions: the Tauri line only gets patch releases, 5.5.14 and up within 5.5.x. The Electron
+   line (`main`) continues at 5.6.0 and higher (12).
+
+## 12. Branch layout and release lines (first step)
+
+Tauri and Electron ship side by side for a while. Each has its own branches, so a fix can go
+out on either line without touching the other.
+
+| | Tauri line (frozen, stop gap) | Electron line |
+| --- | --- | --- |
+| `phoenix` release branch | `tauri` | `electron` (new) |
+| `phoenix-desktop` source branch | `tauri` (new, cut from `main` before Tauri is removed) | `main` |
+| `phoenix-desktop` build branches | `prodTauri` (new) | `dev`, `staging`, `prod` |
+| Update JSON folder | `docs/tauri/` | `docs/electron/` (new) |
+| Versions | 5.5.x, patch bumps only | 5.6.0 and up |
+
+### phoenix repo
+
+- `.github/workflows/tauri-deploy.yml` runs on a push to `tauri` and sends the
+  `update-phcode-build` dispatch to `phoenix-desktop`. Make it run for `electron` as well. The
+  payload already has `ref`.
+- The `tauri` branch diverges from `main` from now on and only takes fixes for the bridge.
+  `electron` takes what `tauri` took before.
+- The Electron line reads its updates from `https://updates.phcode.io/electron/...`: change
+  `app_update_url` in `src/config.json`, `brackets.config.staging.json` and
+  `brackets.config.dist.json` on the Electron line only.
+- The `desktop-*-test-pull.yml` workflows check out `phoenix-desktop`. On the `tauri` branch
+  they must take the desktop `tauri` branch.
+- Version bump workflows act on the Electron line. The `tauri` branch is bumped by hand.
+
+### phoenix-desktop repo
+
+- `update-phcode-build.yml` runs from `main` whatever the source. Take the target from
+  `client_payload.ref`: `refs/heads/tauri` checks out `tauri` and opens the pull request
+  against `tauri`; `refs/heads/electron` does the same with `main`. Use a different pull
+  request branch name for each, and `add-paths` that fit the branch.
+- `package.json` `phoenixRepo.branch` is `tauri` on the `tauri` branch and becomes `electron`
+  on `main`. A version bump on one line then never touches the other.
+- On the `tauri` branch, keep only the production build workflow and trigger it on
+  `prodTauri`. Remove the dev and staging build workflows there.
+- `prod` (and `dev`, `staging`) build Electron from `main`. The release looks the same as
+  today. Say in the draft release text that it is an Electron release.
+- Both lines make tags and releases in this repo, so the versions must not overlap, and the
+  bridge only moves on when the Electron version is higher. Hence the ranges in the table.
+
+### updateNotification
+
+It runs from `main` for every published release and keeps using `latest.json`:
+
+- No `isElectron` in `latest.json` (tauri-action wrote it): Tauri release, write `docs/tauri/`.
+- `"isElectron": true` (the Electron workflow wrote it, see 8): write `docs/electron/`.
+- `docs/install.json` (the website download links) is one file. An Electron release writes it
+  with `"isElectron": true` in it. A Tauri release leaves it alone once it has that flag, so a
+  later Tauri fix release cannot put Tauri links back on the site. Check that the website
+  ignores the extra key.
+
+Today the update JSON and `install.json` come in one pull request, so the site and the app
+update cannot be rolled out apart. Make two pull requests: run `peter-evans/create-pull-request`
+twice, each with its own `branch` and `add-paths`, one for `docs/tauri/**` or
+`docs/electron/**` (app update), one for `docs/install.json` (site links). Check on a test
+release that the second step still sees the files the first one left out. Rollout is still the
+merge of `main` into `update-notifications`, so merge and roll out one pull request, then the
+other.
