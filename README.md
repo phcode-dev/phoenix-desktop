@@ -86,11 +86,21 @@ npm run build
 npm run release:prod
 # Other release options are `npm run release:dev` and `npm run release:staging` 
 
-# Now generate the tauri release builds:
+# Now generate the release builds:
 cd ../phoenix-desktop
 npm run releaseDist
 # OR to debug, just run `npm run releaseDistDebug`
 ```
+This builds the Electron app into `src-electron/dist/`:
+
+| Platform | Output |
+| --- | --- |
+| Linux | `phoenix-code_<version>.AppImage` |
+| Windows | `win-unpacked/Phoenix Code.exe` (`win-arm64-unpacked` on ARM) |
+| macOS | `mac/Phoenix Code.app` (`mac-arm64` on Apple Silicon) |
+
+The names follow the release stage, for example `Phoenix Code Experimental Build` after `npm run release:dev`.
+Local builds are not code signed.
 
 #### Generating installers/AppImage and DMGs locally from `phoenix/dist` folder
 To generate the installers, use the commands
@@ -105,8 +115,19 @@ npm run release:prod
 # Now generate the bundles
 cd ../phoenix-desktop
 npm run releaseDistBundle
-# will generate appimages/DMGs or nsix windows installers in target/release/bundle
 ```
+This builds the app as above and also the installer, into `src-electron/dist/`:
+
+| Platform | Installer |
+| --- | --- |
+| Linux | `phoenix-code_<version>.AppImage` |
+| Windows | `Phoenix.Code_<version>_x64-setup.exe` (NSIS). It asks whether to install only for the current user or for all users of the computer; only the second asks for administrator rights. Silent install: `/S` for the current user, `/S /allusers` for all users |
+| macOS | `Phoenix.Code_<version>_aarch64.dmg` (`_x64.dmg` on Intel) |
+
+The installers are not code signed. Windows SmartScreen and macOS Gatekeeper will warn about them.
+
+To build the old Tauri shell in place of Electron, add `-- tauri` to any of these commands
+(`npm run releaseDist -- tauri`).
 
 
 ## Building release binaries and installers in GitHub actions

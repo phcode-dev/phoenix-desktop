@@ -212,8 +212,9 @@ function buildElectronTestRunnerDir(electronDir) {
     }
     run('npm run build:dirForTest', {
         cwd: electronDir,
-        // do not look for a signing certificate in the machine
-        env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+        // do not look for a signing certificate in the machine. PHOENIX_TEST_RUNNER gives the app the
+        // test runner name and leaves the windows exe unedited, see src-electron/electron-builder.config.js
+        env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false', PHOENIX_TEST_RUNNER: 'true' }
     });
     // win-unpacked, win-arm64-unpacked, mac, mac-arm64 ...
     const outputDirName = fs.readdirSync(distDir).find(isUnpackedAppDir);
