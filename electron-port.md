@@ -471,8 +471,9 @@ Still to do: everything in 5 to 8 (installers, signing, open with, updater, brid
 `app_update_url` on the Electron line.
 
 First run: the first push to phoenix `electron` opens a pull request against desktop `main`
-that moves it from the 5.5.13 Tauri commit to 5.6.x. Do not build `dev` before that is merged,
-or the release gets a 5.5.13 tag that already exists.
+that moves it from the 5.5.13 Tauri commit to 5.6.x. Do not build `dev`, `staging` or `prod` before
+that is merged: the build would be an Electron release of the 5.5.13 Tauri line commit, and on
+`prod` its tag would collide with the released 5.5.13.
 
 ### phoenix repo
 
