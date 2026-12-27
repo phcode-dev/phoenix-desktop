@@ -438,25 +438,41 @@ out on either line without touching the other.
 | Update JSON folder | `docs/tauri/` | `docs/electron/` (new) |
 | Versions | 5.5.x, patch bumps only | 5.6.0 and up |
 
-### Status (2026-12-27): Tauri line set up, Electron line still to do
+### Status (2026-12-27): branches and workflow scaffolding done
 
-Done:
+Tauri line, live and checked with a 5.5.14 bump (phoenix `tauri` -> pull request against
+desktop `tauri` -> `prodTauri` build started; Windows and Linux jobs passed before the test
+build was cancelled, and its draft release was deleted):
 
 - `phoenix-desktop` `tauri`: cut from `prod` at the 5.5.13 release (not from `main`, which
-  already has Electron shell changes). Its production build workflow runs on a push to
-  `prodTauri`, the dev and staging build workflows are removed, and the pull request tests run
-  for pull requests against `tauri`.
-- `phoenix-desktop` `prodTauri`: created at the same 5.5.13 commit. Merge `tauri` into it to
-  build. Bump the version first, a build of 5.5.13 would collide with the released tag.
-- `phoenix-desktop` `ai` (to be merged to `main`): `update-phcode-build.yml` picks the target
-  branch from the pushed phcode branch, and `update-phcode-build.js` records that branch.
-- `phoenix` `ai-tauri` (to be merged to `tauri`, after the change above is on desktop `main`):
-  removes the automatic patch bump from the Tauri line. A merge to `tauri` sends the dispatch.
+  already has Electron shell changes), now at 5.5.14. Its production build workflow runs on a
+  push to `prodTauri`, the dev and staging build workflows are removed, and the pull request
+  tests run for pull requests against `tauri`.
+- `phoenix-desktop` `prodTauri`: merge `tauri` into it to build the draft release.
+- `phoenix-desktop` `main`: `update-phcode-build.yml` picks the target branch from the pushed
+  phcode branch, and `update-phcode-build.js` records that branch in `package.json`.
+- `phoenix` `tauri`: no automatic patch bump any more. Bump by hand, then push.
 
-Still to do, all on the Electron line: the `phoenix` `electron` branch and its triggers
-(`tauri-deploy.yml`, `patch-version-bump.yml`, `tranlate-languages.yml`), `docs/electron/`,
-`isElectron` and the two pull requests in `updateNotification`, and the Electron build
-workflows.
+Electron line, scaffolding written but not run yet:
+
+- `phoenix` `electron` branch exists (at `main`). On `main`, `tauri-deploy.yml`,
+  `patch-version-bump.yml` and `tranlate-languages.yml` trigger on `electron`.
+- `phoenix-desktop` `main`: the Tauri build workflows are replaced by `electron-build.yml`
+  (reusable) and `electron-build-{dev,staging,prod}.yml`. They make the draft release, build
+  and sign the Linux AppImage, and upload a `latest.json` with `isElectron` and `stage`.
+  **The Windows and macOS installer jobs are still to be added there** (marked TODO).
+- `updateNotification`: `isElectron` sends the release to `docs/electron/`, the stage of an
+  Electron release comes from `latest.json`, `install.json` gets `isElectron` from an Electron
+  production release that has all installers, and the app update and the site links are two
+  pull requests. The script was run against mock releases of both lines. The two pull request
+  steps have not run in CI yet.
+
+Still to do: everything in 5 to 8 (installers, signing, open with, updater, bridge code), and
+`app_update_url` on the Electron line.
+
+First run: the first push to phoenix `electron` opens a pull request against desktop `main`
+that moves it from the 5.5.13 Tauri commit to 5.6.x. Do not build `dev` before that is merged,
+or the release gets a 5.5.13 tag that already exists.
 
 ### phoenix repo
 
