@@ -18,7 +18,7 @@
     "build:appimageForTest": "npm run clean:appimage && electron-builder --config electron-builder.config.js --linux AppImage --publish never && shx mv dist/*.AppImage dist/phoenix-test-runner.appimage",
     "build:dirForTest": "electron-builder --config electron-builder.config.js --dir --publish never",
     "build:dir": "electron-builder --config electron-builder.config.js --dir --publish never",
-    "build:win": "electron-builder --config electron-builder.config.js --win nsis --publish never",
+    "build:win": "electron-builder --config electron-builder.config.js --win nsis zip --publish never",
     "build:mac": "electron-builder --config electron-builder.config.js --mac dmg --publish never"
   },
   "dependencies": {
