@@ -95,6 +95,9 @@ export function getSideCarBinName(platform, arch) {
     if (platform === "win" && arch === "x64") {
         return "phnode-x86_64-pc-windows-msvc.exe";
     }
+    if (platform === "win" && arch === "arm64") {
+        return "phnode-aarch64-pc-windows-msvc.exe";
+    }
    throw new Error(`unsupported ${platform} ${arch}`);
 }
 
@@ -236,8 +239,9 @@ async function ensureWinCodeSignCache(electronDir) {
  *
  * @param {string} electronDir - absolute path to src-electron/
  * @param {boolean} bundle - also create the installer in windows and macOS
+ * @param {string} [arch] - x64 or arm64. The default is the architecture of this machine.
  */
-export async function buildElectronApp(electronDir, bundle) {
+export async function buildElectronApp(electronDir, bundle, arch = os.arch()) {
     const platform = getPlatformDetails().platform;
     if (platform === 'win') {
         await ensureWinCodeSignCache(electronDir);
@@ -246,11 +250,14 @@ export async function buildElectronApp(electronDir, bundle) {
     if (platform !== 'linux') {
         script = !bundle ? 'build:dir' : (platform === 'win' ? 'build:win' : 'build:mac');
     }
-    console.log(`> npm run ${script}`);
-    execSync(`npm run ${script}`, {
+    // linux builds for this machine only, as before
+    const archFlag = platform === 'linux' ? '' : ` -- --${arch}`;
+    console.log(`> npm run ${script}${archFlag}`);
+    execSync(`npm run ${script}${archFlag}`, {
         cwd: electronDir,
         stdio: 'inherit',
-        env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+        // PHOENIX_TARGET_ARCH: electron-builder.config.js names the DMG after it
+        env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false', PHOENIX_TARGET_ARCH: arch }
     });
     const distDir = path.join(electronDir, 'dist');
     console.log(`\nBuild output in ${distDir}:`);

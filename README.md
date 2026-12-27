@@ -122,9 +122,14 @@ This builds the app as above and also the installer, into `src-electron/dist/`:
 | --- | --- |
 | Linux | `phoenix-code_<version>.AppImage` |
 | Windows | `Phoenix.Code_<version>_x64-setup.exe` (NSIS). It asks whether to install only for the current user or for all users of the computer; only the second asks for administrator rights. Silent install: `/S` for the current user, `/S /allusers` for all users |
+| Windows | `Phoenix.Code_<version>_x64_windows_portable.zip`: the portable app. Unzip it to any folder and start `Phoenix Code.exe`; nothing is installed. |
 | macOS | `Phoenix.Code_<version>_aarch64.dmg` (`_x64.dmg` on Intel) |
 
 The installers are not code signed. Windows SmartScreen and macOS Gatekeeper will warn about them.
+
+To build for the other processor architecture, add `-- arch=x64` or `-- arch=arm64`
+(`npm run releaseDistBundle -- arch=x64` makes the Intel build on an Apple Silicon Mac). The
+build takes the prebuilt native modules of that architecture.
 
 To build the old Tauri shell in place of Electron, add `-- tauri` to any of these commands
 (`npm run releaseDist -- tauri`).

@@ -43,7 +43,8 @@ const kebabName = productName.toLowerCase().replace(/\s+/g, '-');
 // updateNotification.js finds the stage of a Tauri release from this prefix.
 const dottedName = productName.split(/\s+/).join('.');
 // Tauri named the Apple Silicon build aarch64. The site download links use that name.
-const macArchName = process.arch === 'arm64' ? 'aarch64' : 'x64';
+// PHOENIX_TARGET_ARCH is set by the build scripts when they build for another architecture.
+const macArchName = (process.env.PHOENIX_TARGET_ARCH || process.arch) === 'arm64' ? 'aarch64' : 'x64';
 
 function getProductName() {
     if (isLinux) {
@@ -133,7 +134,11 @@ module.exports = {
     },
 
     win: {
-        target: ['nsis'],
+        // nsis: the installer. zip: the portable app, the unpacked app folder as it is.
+        target: ['nsis', 'zip'],
+        // The name of the portable zip. The installer has its own name, see nsis below.
+        // Phoenix.Code_5.6.0_x64_windows_portable.zip, Phoenix.Code_5.6.0_arm64_windows_portable.zip
+        artifactName: `${dottedName}_\${version}_\${arch}_windows_portable.\${ext}`,
         icon: '../src-tauri/icons/icon.ico',
         // The test runner is left without icon and version info, it does not need them.
         signAndEditExecutable: !isTestRunner

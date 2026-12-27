@@ -14,7 +14,20 @@ const projectRoot = join(__dirname, '..');
 const args = process.argv.slice(2);
 const isBundle = args.includes('--bundle');
 const isDebug = args.includes('--debug');
-const { platform } = getPlatformDetails();
+const { platform, arch: hostArch } = getPlatformDetails();
+// The architecture to build for: `npm run releaseDistBundle -- arch=x64`. The default is the
+// architecture of this machine. Electron only.
+const archArg = args.find(arg => arg.startsWith('arch='));
+const targetArch = archArg ? archArg.split('=')[1] : hostArch;
+if (!['x64', 'arm64'].includes(targetArch)) {
+    console.error(`Unsupported arch "${targetArch}". Use arch=x64 or arch=arm64.`);
+    process.exit(1);
+}
+const isCrossBuild = targetArch !== hostArch;
+if (isCrossBuild && platform === 'linux') {
+    console.error('Building for another architecture is only supported on Windows and macOS.');
+    process.exit(1);
+}
 
 // Determine target from CLI or auto-detect
 let target;
@@ -29,10 +42,11 @@ if (args.includes('electron')) {
 
 // Print build info
 console.log(chalk.cyan('\n=== Phoenix Code Dist Release Build ===\n'));
-console.log(`Platform: ${platform}, Target: ${target}, Bundle: ${isBundle}${isDebug ? ' (debug)' : ''}\n`);
+console.log(`Platform: ${platform}, Arch: ${targetArch}${isCrossBuild ? ` (built on ${hostArch})` : ''}, Target: ${target}, Bundle: ${isBundle}${isDebug ? ' (debug)' : ''}\n`);
 console.log(chalk.gray('To force a different target:'));
 console.log(chalk.gray(`  npm run releaseDist -- tauri      # Force Tauri build`));
-console.log(chalk.gray(`  npm run releaseDist -- electron   # Force Electron build\n`));
+console.log(chalk.gray(`  npm run releaseDist -- electron   # Force Electron build`));
+console.log(chalk.gray(`  npm run releaseDist -- arch=x64   # Build for another architecture (x64 or arm64)\n`));
 
 // Warn about non-standard platform/target combinations
 const recommendedTarget = 'electron';
@@ -67,7 +81,20 @@ function setupSrcNode(targetDir) {
     run(`shx rm -rf "${destPath}"`);
     run(`shx cp -r "${srcNodeSource}" "${destPath}"`);
     console.log('Installing production dependencies...');
-    execSync('npm ci --production', { cwd: destPath, stdio: 'inherit' });
+    if (isCrossBuild && targetDir === 'src-electron') {
+        // --cpu installs the packages that hold the prebuilt native binaries of the target
+        // architecture. --ignore-scripts: the install scripts of the native modules (lmdb,
+        // msgpackr-extract) test their binary with the node of this machine, find that it does
+        // not load, and compile from source. A build on the target machine uses the prebuilt
+        // binaries, so do the same here.
+        execSync(`npm ci --production --cpu=${targetArch} --ignore-scripts`, { cwd: destPath, stdio: 'inherit' });
+        if (fs.existsSync(join(destPath, 'postinstall.js'))) {
+            // the script of src-node itself, which --ignore-scripts skipped too
+            execSync('node postinstall.js', { cwd: destPath, stdio: 'inherit' });
+        }
+    } else {
+        execSync('npm ci --production', { cwd: destPath, stdio: 'inherit' });
+    }
     // Remove unsupported musl binaries
     execSync(`shx rm -f "${destPath}/node_modules/@msgpackr-extract/msgpackr-extract-linux-*/*.musl.node"`, { stdio: 'pipe' });
     execSync(`shx rm -f "${destPath}/node_modules/@lmdb/lmdb-linux-*/*.musl.node"`, { stdio: 'pipe' });
@@ -169,8 +196,32 @@ function createElectronConfig() {
     patchElectronStageBranding(electronDir, effectiveConfig.productName);
 }
 
+/**
+ * Puts the phnode binary of the given architecture into src-electron/bin (and the Tauri sidecar
+ * folder). `npm install` puts the one of this machine there.
+ */
+function downloadPhNode(arch) {
+    run(`node src-build/downloadNodeBinary.js ${JSON.stringify(JSON.stringify({ platform, arch }))}`, { cwd: projectRoot });
+}
+
 async function buildElectron() {
     console.log(chalk.cyan('\n=== Building Electron app ===\n'));
+    if (isCrossBuild) {
+        console.log(`Getting phnode for ${targetArch}...`);
+        downloadPhNode(targetArch);
+    }
+    try {
+        await buildElectronForArch();
+    } finally {
+        if (isCrossBuild) {
+            // leave the folder as npm install made it, for the next build and for npm run serve
+            console.log(`Putting back phnode for ${hostArch}...`);
+            downloadPhNode(hostArch);
+        }
+    }
+}
+
+async function buildElectronForArch() {
     setupSrcNode('src-electron');
     createElectronConfig();
 
@@ -184,7 +235,7 @@ async function buildElectron() {
 
     // linux: AppImage. windows and macOS: the unpacked app, and the installer too with --bundle
     console.log('Building the Electron app...');
-    await buildElectronApp(join(projectRoot, 'src-electron'), isBundle);
+    await buildElectronApp(join(projectRoot, 'src-electron'), isBundle, targetArch);
 }
 
 async function main() {
