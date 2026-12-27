@@ -1,7 +1,7 @@
 name: 'Desktop-mac M1 full test suite run on pull request'
 on:
   pull_request:
-    branches: [ main ]
+    branches: [ tauri ]
 
 concurrency:
   group: pr-desktop-mac-m1-${{ github.event.pull_request.number }}

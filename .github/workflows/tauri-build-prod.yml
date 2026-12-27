@@ -1,8 +1,11 @@
-name: 'generate production draft GitHub release'
+name: 'generate production draft GitHub release (Tauri 5.5.x line)'
 
+# This is the frozen Tauri line. The `tauri` branch holds the source and only takes 5.5.x patch
+# releases that prepare installs for the Electron app. Merge `tauri` into `prodTauri` to build.
+# `main`, `dev`, `staging` and `prod` belong to the Electron line.
 on:
   push:
-    branches: [ prod ]
+    branches: [ prodTauri ]
 
 jobs:
   create-release:
@@ -31,7 +34,7 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               tag_name: `${process.env.GIT_TAG_NAME}`,
-              target_commitish: 'prod',
+              target_commitish: 'prodTauri',
               name: `Phoenix Code Stable Release v${process.env.PACKAGE_VERSION}`,
               body: `**Phoenix Code Release Notes**\n\nPlease include detailed release notes here, highlighting new features, bug fixes, and improvements. Ensure to make these notes informative and clear for end-users.\n\n**For Maintainers:**\nTo distribute these release notes through the desktop application:\n1. Wait for a pull request with the updated release notes.\n3. Once the pull request is merged, merge to the update-notifications branch and the release notes will be automatically shown in the desktop builds.`,
               draft: true,
@@ -413,7 +416,7 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               tag_name: `${process.env.GIT_TAG_NAME}`,
-              target_commitish: 'prod',
+              target_commitish: 'prodTauri',
               release_id: process.env.release_id,
               draft: true,
               prerelease: false
