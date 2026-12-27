@@ -1,8 +1,10 @@
 import fs from 'fs';
+import path from 'path';
 import {
     LATEST_JSON_GITHUB_RELEASE,
     PRODUCT_NAME_SUFFIX_FOR_STAGE,
-    UPDATE_NOTIFICATION_LATEST_JSON_FILE_PATH
+    UPDATE_NOTIFICATION_LATEST_JSON_FILE_PATH,
+    UPDATE_NOTIFICATION_ELECTRON_LATEST_JSON_FILE_PATH
 } from "../../src-build/constants.js";
 import {get} from "https";
 
@@ -57,14 +59,28 @@ function _identifyUpdateJSONPath(releaseAssets) {
     return UPDATE_NOTIFICATION_LATEST_JSON_FILE_PATH.production;
 }
 
-function isProdStage(releaseAssets) {
-    for(let releaseAsset of releaseAssets) {
-        if(releaseAsset.name.startsWith(DEV_STAGE_PRODUCT_NAME_PREFIX) ||
-            releaseAsset.name.startsWith(PRE_RELEASE_STAGE_PRODUCT_NAME_PREFIX)){
-            return false;
+// Electron releases write their own latest.json (electron-build.yml) with `isElectron: true` and
+// the `stage` it was built for. Tauri releases have the latest.json of tauri-action, without them.
+function _isElectronRelease(latestJSON) {
+    return latestJSON.isElectron === true;
+}
+
+// The stage of a release: `dev`, `stage` or `production`. Electron releases name it in latest.json.
+// Tauri releases are identified from the names of the assets.
+function _getStage(latestJSON, releaseAssets) {
+    if(_isElectronRelease(latestJSON)){
+        if(!UPDATE_NOTIFICATION_ELECTRON_LATEST_JSON_FILE_PATH[latestJSON.stage]){
+            throw new Error(`Electron latest.json has an unknown stage: ${latestJSON.stage}`);
         }
+        return latestJSON.stage;
     }
-    return true;
+    const tauriPath = _identifyUpdateJSONPath(releaseAssets);
+    return Object.keys(UPDATE_NOTIFICATION_LATEST_JSON_FILE_PATH)
+        .find(stage => UPDATE_NOTIFICATION_LATEST_JSON_FILE_PATH[stage] === tauriPath);
+}
+
+function _hasAssetWithSuffix(releaseAssets, suffix) {
+    return releaseAssets.some(releaseAsset => releaseAsset.name.endsWith(suffix));
 }
 
 async function _getLatestJson(releaseAssets) {
@@ -104,6 +120,10 @@ function _getDownloadURLByNameSuffix(releaseAssets, suffix) {
 }
 
 function getCurrentVersion(latestJsonPath) {
+    if(!fs.existsSync(latestJsonPath)){
+        // the first release of a stage on a line, there is nothing to compare with
+        return '0.0.0';
+    }
     try{
         return JSON.parse(fs.readFileSync(latestJsonPath, 'utf8')).version || '0.0.0';
     } catch (e) {
@@ -164,9 +184,15 @@ export default async function printStuff({github, context, githubWorkspaceRoot})
     // See https://octokit.github.io/rest.js/v19#repos-get-release-by-tag for more availableapis
 
     // write to the docs folder here. all changes made here to the docs folder will be part of the pull request
-    console.log("Updating tauri update JSON file: ", _identifyUpdateJSONPath(releaseAssets));
     const latestJSON = JSON.parse(await _getLatestJson(releaseAssets));
     latestJSON.notes = releaseNotes;
+    latestJSON.platforms = latestJSON.platforms || {};
+    // Tauri releases go to docs/tauri/, Electron releases to docs/electron/. The two never mix.
+    const isElectron = _isElectronRelease(latestJSON);
+    const stage = _getStage(latestJSON, releaseAssets);
+    const updateJSONPath = isElectron ?
+        UPDATE_NOTIFICATION_ELECTRON_LATEST_JSON_FILE_PATH[stage] : UPDATE_NOTIFICATION_LATEST_JSON_FILE_PATH[stage];
+    console.log(`Updating ${isElectron ? "electron" : "tauri"} update JSON file for stage ${stage}: `, updateJSONPath);
 
     // Add Linux AppImage to platforms (Electron build with minisign signature)
     try {
@@ -189,7 +215,8 @@ export default async function printStuff({github, context, githubWorkspaceRoot})
         console.warn("Linux AppImage not found in release assets, skipping linux-x86_64 platform");
     }
 
-    const latestJsonPath = `${githubWorkspaceRoot}/docs/${_identifyUpdateJSONPath(releaseAssets)}`;
+    const latestJsonPath = `${githubWorkspaceRoot}/docs/${updateJSONPath}`;
+    fs.mkdirSync(path.dirname(latestJsonPath), {recursive: true});
     const currentVersion = getCurrentVersion(latestJsonPath);
     const latestVersion = latestJSON.version;
     if(isHigherOrEqualVersion(currentVersion, latestVersion)){
@@ -200,8 +227,25 @@ export default async function printStuff({github, context, githubWorkspaceRoot})
     }
 
     // now write the installer.json for phcode.io website download link updates
-    if(isProdStage(releaseAssets)){
-        const installJsonPath = `${githubWorkspaceRoot}/docs/install.json`;
+    // install.json is one file that both lines share. Once an Electron release has written it
+    // (it then has `isElectron: true`), a later Tauri release must not put the Tauri links back.
+    const installJsonPath = `${githubWorkspaceRoot}/docs/install.json`;
+    let siteIsOnElectron = false;
+    try {
+        siteIsOnElectron = JSON.parse(fs.readFileSync(installJsonPath, 'utf8')).isElectron === true;
+    } catch (e) {
+        console.warn("Could not read the current install.json", e);
+    }
+    const hasAllInstallers = _hasAssetWithSuffix(releaseAssets, WINDOWS_X64_NAME_SUFFIX) &&
+        _hasAssetWithSuffix(releaseAssets, MAC_M1_NAME_SUFFIX) &&
+        _hasAssetWithSuffix(releaseAssets, MAC_INTEL_NAME_SUFFIX);
+    if(stage !== "production"){
+        console.log("Not a production release, install.json is not updated.");
+    } else if(!isElectron && siteIsOnElectron){
+        console.warn("install.json already points to an Electron release. Ignoring this Tauri release for install.json!");
+    } else if(isElectron && !hasAllInstallers){
+        console.warn("This Electron release has no Windows and macOS installers yet. install.json is not updated.");
+    } else {
         const windowsDownloadURL = _getDownloadURLByNameSuffix(releaseAssets, WINDOWS_X64_NAME_SUFFIX);
         const macM1DownloadURL = _getDownloadURLByNameSuffix(releaseAssets, MAC_M1_NAME_SUFFIX);
         const macIntelDownloadURL = _getDownloadURLByNameSuffix(releaseAssets, MAC_INTEL_NAME_SUFFIX);
@@ -221,6 +265,9 @@ export default async function printStuff({github, context, githubWorkspaceRoot})
         };
         if (linuxAppImageURL) {
             installJSON["phcode.io.DownloadURL"]["linux_appimage"] = linuxAppImageURL;
+        }
+        if (isElectron) {
+            installJSON.isElectron = true;
         }
         installJSON = JSON.stringify(installJSON, null, 4);
         console.log("writing install.json to path: ", installJsonPath, " contents: ",  installJSON)

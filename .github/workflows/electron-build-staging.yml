@@ -1,0 +1,20 @@
+name: 'generate staging/pre-release draft GitHub release (Electron)'
+
+# Electron line. See electron-build.yml for what is built.
+on:
+  push:
+    branches: [ staging ]
+
+jobs:
+  build:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/electron-build.yml
+    secrets: inherit
+    with:
+      stage: staging
+      update_stage: stage
+      tag_prefix: staging-app-v
+      release_name: 'Phoenix Code Pre-release v'
+      prerelease: true
+      branch: staging

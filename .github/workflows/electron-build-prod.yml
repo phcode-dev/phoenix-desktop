@@ -1,0 +1,20 @@
+name: 'generate production draft GitHub release (Electron)'
+
+# Electron line. See electron-build.yml for what is built.
+on:
+  push:
+    branches: [ prod ]
+
+jobs:
+  build:
+    permissions:
+      contents: write
+    uses: ./.github/workflows/electron-build.yml
+    secrets: inherit
+    with:
+      stage: prod
+      update_stage: production
+      tag_prefix: prod-app-v
+      release_name: 'Phoenix Code Stable Release v'
+      prerelease: false
+      branch: prod
