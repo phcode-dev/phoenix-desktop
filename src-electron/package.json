@@ -10,12 +10,16 @@
   "productName": "Phoenix Code Experimental Build",
   "desktopName": "phoenix-code-experimental-build",
   "description": "Phoenix Code Experimental Build",
+  "author": "CORE.AI SCIENTIFIC TECHNOLOGIES PRIVATE LIMITED",
   "main": "main.js",
   "scripts": {
     "clean:appimage": "shx rm -rf dist/*.AppImage",
-    "build:appimage": "npm run clean:appimage && electron-builder --linux AppImage --publish never && node renameBin.js",
-    "build:appimageForTest": "npm run clean:appimage && electron-builder --linux AppImage --publish never && shx mv dist/*.AppImage dist/phoenix-test-runner.appimage",
-    "build:dirForTest": "electron-builder --dir --publish never -c.productName=phoenix-test-runner -c.win.signAndEditExecutable=false"
+    "build:appimage": "npm run clean:appimage && electron-builder --config electron-builder.config.js --linux AppImage --publish never && node renameBin.js",
+    "build:appimageForTest": "npm run clean:appimage && electron-builder --config electron-builder.config.js --linux AppImage --publish never && shx mv dist/*.AppImage dist/phoenix-test-runner.appimage",
+    "build:dirForTest": "electron-builder --config electron-builder.config.js --dir --publish never",
+    "build:dir": "electron-builder --config electron-builder.config.js --dir --publish never",
+    "build:win": "electron-builder --config electron-builder.config.js --win nsis --publish never",
+    "build:mac": "electron-builder --config electron-builder.config.js --mac dmg --publish never"
   },
   "dependencies": {
     "keytar": "^7.9.0"

@@ -1,6 +1,7 @@
 import { execSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
+import { removeLinkedNodeModules } from './utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -37,6 +38,9 @@ function setupTarget(srcPath, destPath) {
     // Remove JetBrains plugin (not needed in Phoenix Code, contains unsigned native binaries that block macOS notarization)
     console.log('Removing claude-code JetBrains plugin...');
     execSync(`shx rm -rf ${destPath}/node_modules/@anthropic-ai/claude-code/vendor/claude-code-jetbrains-plugin`, { stdio: 'pipe' });
+
+    // Remove packages installed as links (`file:` dependencies), an installer cannot package them
+    removeLinkedNodeModules(destPath);
 
     console.log(`${destPath} setup complete!`);
 }

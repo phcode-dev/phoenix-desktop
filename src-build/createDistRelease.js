@@ -4,7 +4,7 @@ import { dirname, join } from 'path';
 import fs from 'fs';
 import * as os from 'os';
 import chalk from 'chalk';
-import { getPlatformDetails, patchTauriConfigWithMetricsHTML, patchElectronStageBranding } from './utils.js';
+import { getPlatformDetails, patchTauriConfigWithMetricsHTML, patchElectronStageBranding, buildElectronApp, removeLinkedNodeModules } from './utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -23,8 +23,8 @@ if (args.includes('electron')) {
 } else if (args.includes('tauri')) {
     target = 'tauri';
 } else {
-    // Auto-detect: Linux uses Electron, Windows/Mac use Tauri
-    target = (platform === 'linux') ? 'electron' : 'tauri';
+    // Electron is the desktop shell in all platforms. Tauri is only built on request.
+    target = 'electron';
 }
 
 // Print build info
@@ -35,7 +35,7 @@ console.log(chalk.gray(`  npm run releaseDist -- tauri      # Force Tauri build`
 console.log(chalk.gray(`  npm run releaseDist -- electron   # Force Electron build\n`));
 
 // Warn about non-standard platform/target combinations
-const recommendedTarget = (platform === 'linux') ? 'electron' : 'tauri';
+const recommendedTarget = 'electron';
 if (target !== recommendedTarget) {
     const y = chalk.yellow;
     const b = chalk.bold.yellow;
@@ -71,6 +71,7 @@ function setupSrcNode(targetDir) {
     // Remove unsupported musl binaries
     execSync(`shx rm -f "${destPath}/node_modules/@msgpackr-extract/msgpackr-extract-linux-*/*.musl.node"`, { stdio: 'pipe' });
     execSync(`shx rm -f "${destPath}/node_modules/@lmdb/lmdb-linux-*/*.musl.node"`, { stdio: 'pipe' });
+    removeLinkedNodeModules(destPath);
 }
 
 function createDistConfig() {
@@ -168,8 +169,8 @@ function createElectronConfig() {
     patchElectronStageBranding(electronDir, effectiveConfig.productName);
 }
 
-function buildElectron() {
-    console.log(chalk.cyan('\n=== Building Electron AppImage ===\n'));
+async function buildElectron() {
+    console.log(chalk.cyan('\n=== Building Electron app ===\n'));
     setupSrcNode('src-electron');
     createElectronConfig();
 
@@ -181,16 +182,16 @@ function buildElectron() {
     run(`shx rm -rf "${phoenixDistDest}"`);
     run(`shx cp -r "${phoenixDistSrc}" "${phoenixDistDest}"`);
 
-    // Build AppImage
-    console.log('Building AppImage...');
-    run('npm run build:appimage', { cwd: join(projectRoot, 'src-electron') });
+    // linux: AppImage. windows and macOS: the unpacked app, and the installer too with --bundle
+    console.log('Building the Electron app...');
+    await buildElectronApp(join(projectRoot, 'src-electron'), isBundle);
 }
 
 async function main() {
     if (target === 'tauri') {
         buildTauri();
     } else {
-        buildElectron();
+        await buildElectron();
     }
     console.log(chalk.green('\n=== Dist release build complete! ===\n'));
 }

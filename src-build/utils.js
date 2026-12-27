@@ -2,6 +2,7 @@ import * as fsExtra from "fs-extra";
 import fs, {promises as fsPromises} from 'fs';
 import * as path from "path";
 import * as os from "os";
+import { execSync, execFileSync } from "child_process";
 import {fileURLToPath} from "url";
 import {dirname} from "path";
 
@@ -104,11 +105,12 @@ const METRIC_URL_FOR_STAGE = {
 };
 
 /**
- * Patches the electron build inputs so each stage has a unique app identity:
+ * Patches the electron build inputs so each stage has a unique app identity in linux:
  *   - src-electron/package.json `desktopName` (Electron 41.5+ uses this as the Wayland app_id)
- *   - src-electron/electron-builder.yml `productName` (becomes the .desktop StartupWMClass + binary name)
- * Both are set to the kebab-case form of `productName` so they match. Without matching values,
- * the running window can't be paired to its .desktop entry and falls back to the generic Electron icon.
+ * It is set to the kebab-case form of `productName`, which is also what
+ * src-electron/electron-builder.config.js uses as the linux `productName` (the .desktop StartupWMClass
+ * and binary name). Without matching values, the running window can't be paired to its .desktop entry
+ * and falls back to the generic Electron icon.
  *
  * @param {string} electronDir - absolute path to src-electron/
  * @param {string} productName - stage-specific display name from config-effective.json
@@ -122,14 +124,6 @@ export function patchElectronStageBranding(electronDir, productName) {
     const pkg = JSON.parse(fs.readFileSync(pkgPath));
     pkg.desktopName = appId;
     fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
-
-    const builderPath = path.join(electronDir, 'electron-builder.yml');
-    const builderYml = fs.readFileSync(builderPath, 'utf8');
-    const productNameRegex = /^productName:.*$/m;
-    if (!productNameRegex.test(builderYml)) {
-        throw new Error(`Could not find productName line in ${builderPath}`);
-    }
-    fs.writeFileSync(builderPath, builderYml.replace(productNameRegex, `productName: ${appId}`));
 }
 
 export function patchTauriConfigWithMetricsHTML(tauriConf, useClonedPhoenix) {
@@ -162,4 +156,105 @@ export function patchTauriConfigWithMetricsHTML(tauriConf, useClonedPhoenix) {
         }
     }
     console.log("Window Metrics url ", tauriConf.tauri.windows[1].url);
+}
+/**
+ * Removes the packages that npm installed into a src-node copy as links (`file:` dependencies).
+ * phoenix/src-node/package.json has `"phoenix": "file:.."`, which npm installs as the link
+ * node_modules/phoenix -> the folder above src-node. In the app that is a link to the folder the
+ * link itself is in. Nothing uses it, and an installer cannot package it (the MSI build fails with
+ * "cannot find the file ...\node_modules\phoenix").
+ *
+ * @param {string} srcNodeDir - absolute path to the src-node copy
+ */
+export function removeLinkedNodeModules(srcNodeDir) {
+    const nodeModulesDir = path.join(srcNodeDir, 'node_modules');
+    if (!fs.existsSync(nodeModulesDir)) {
+        return;
+    }
+    for (const name of fs.readdirSync(nodeModulesDir)) {
+        const entry = path.join(nodeModulesDir, name);
+        // a windows junction is reported as a symbolic link too
+        if (!fs.lstatSync(entry).isSymbolicLink()) {
+            continue;
+        }
+        console.log(`Removing linked package ${entry}`);
+        try {
+            fs.unlinkSync(entry);
+        } catch (e) {
+            // a windows junction is removed as a folder. This removes the link, not what it points to.
+            fs.rmdirSync(entry);
+        }
+    }
+}
+
+// The archive of Windows tools (rcedit, signtool) that electron-builder 24 downloads by itself.
+const WIN_CODE_SIGN_VERSION = 'winCodeSign-2.6.0';
+const WIN_CODE_SIGN_URL = 'https://github.com/electron-userland/electron-builder-binaries/releases/download/' +
+    `${WIN_CODE_SIGN_VERSION}/${WIN_CODE_SIGN_VERSION}.7z`;
+
+/**
+ * Windows only. electron-builder sets the icon and version info of the exe with tools from its
+ * winCodeSign archive. The archive also has macOS files that are symbolic links, and unpacking it
+ * fails with "A required privilege is not held by the client" for a user who is not allowed to create
+ * symbolic links (no Developer Mode, not an administrator terminal). electron-builder then fails the
+ * build. So put the archive in the electron-builder cache ourselves, without its macOS folder.
+ * electron-builder uses the cached folder and does not download it again.
+ *
+ * @param {string} electronDir - absolute path to src-electron/
+ */
+async function ensureWinCodeSignCache(electronDir) {
+    const cacheRoot = process.env.ELECTRON_BUILDER_CACHE ||
+        path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'electron-builder', 'Cache');
+    const winCodeSignDir = path.join(cacheRoot, 'winCodeSign');
+    const targetDir = path.join(winCodeSignDir, WIN_CODE_SIGN_VERSION);
+    if (fs.existsSync(path.join(targetDir, 'rcedit-x64.exe'))) {
+        return;
+    }
+    console.log(`Preparing the electron-builder Windows tools in ${targetDir}`);
+    fs.mkdirSync(winCodeSignDir, { recursive: true });
+    const archivePath = path.join(winCodeSignDir, `${WIN_CODE_SIGN_VERSION}-phoenix.7z`);
+    const response = await fetch(WIN_CODE_SIGN_URL);
+    if (!response.ok) {
+        throw new Error(`Could not download ${WIN_CODE_SIGN_URL}: ${response.status}`);
+    }
+    fs.writeFileSync(archivePath, Buffer.from(await response.arrayBuffer()));
+    const sevenZip = path.join(electronDir, 'node_modules', '7zip-bin', 'win', os.arch() === 'arm64' ? 'arm64' : 'x64', '7za.exe');
+    fs.rmSync(targetDir, { recursive: true, force: true });
+    execFileSync(sevenZip, ['x', '-bd', '-y', archivePath, `-o${targetDir}`, '-xr!darwin'], { stdio: 'inherit' });
+    fs.rmSync(archivePath, { force: true });
+}
+
+/**
+ * Builds the Electron app in src-electron for this platform. The stage config, src-node and
+ * phoenix-dist must be in place already.
+ *   linux:   always the AppImage.
+ *   windows: the unpacked app (dist/win-unpacked or dist/win-arm64-unpacked), and with `bundle` also
+ *            the NSIS installer.
+ *   macOS:   the unpacked app (dist/mac or dist/mac-arm64), and with `bundle` also the DMG.
+ * This is for local builds and is never code signed: no signing certificate is looked up in the
+ * machine. Signed builds are made by the CI release workflows.
+ *
+ * @param {string} electronDir - absolute path to src-electron/
+ * @param {boolean} bundle - also create the installer in windows and macOS
+ */
+export async function buildElectronApp(electronDir, bundle) {
+    const platform = getPlatformDetails().platform;
+    if (platform === 'win') {
+        await ensureWinCodeSignCache(electronDir);
+    }
+    let script = 'build:appimage';
+    if (platform !== 'linux') {
+        script = !bundle ? 'build:dir' : (platform === 'win' ? 'build:win' : 'build:mac');
+    }
+    console.log(`> npm run ${script}`);
+    execSync(`npm run ${script}`, {
+        cwd: electronDir,
+        stdio: 'inherit',
+        env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+    });
+    const distDir = path.join(electronDir, 'dist');
+    console.log(`\nBuild output in ${distDir}:`);
+    for (const name of fs.readdirSync(distDir)) {
+        console.log(`  ${name}`);
+    }
 }
