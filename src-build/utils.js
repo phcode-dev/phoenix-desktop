@@ -240,8 +240,10 @@ async function ensureWinCodeSignCache(electronDir) {
  * @param {string} electronDir - absolute path to src-electron/
  * @param {boolean} bundle - also create the installer in windows and macOS
  * @param {string} [arch] - x64 or arm64. The default is the architecture of this machine.
+ * @param {Object} [signEnv] - only for the signed release build in CI: the environment
+ *        variables with the certificates. Without it the build is not signed.
  */
-export async function buildElectronApp(electronDir, bundle, arch = os.arch()) {
+export async function buildElectronApp(electronDir, bundle, arch = os.arch(), signEnv = null) {
     const platform = getPlatformDetails().platform;
     if (platform === 'win') {
         await ensureWinCodeSignCache(electronDir);
@@ -257,7 +259,9 @@ export async function buildElectronApp(electronDir, bundle, arch = os.arch()) {
         cwd: electronDir,
         stdio: 'inherit',
         // PHOENIX_TARGET_ARCH: electron-builder.config.js names the DMG after it
-        env: { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false', PHOENIX_TARGET_ARCH: arch }
+        env: signEnv
+            ? { ...process.env, ...signEnv, PHOENIX_SIGN: 'true', PHOENIX_TARGET_ARCH: arch }
+            : { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false', PHOENIX_TARGET_ARCH: arch }
     });
     const distDir = path.join(electronDir, 'dist');
     console.log(`\nBuild output in ${distDir}:`);

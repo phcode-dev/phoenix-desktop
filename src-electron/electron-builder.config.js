@@ -13,8 +13,10 @@
  *   staging     io.phcode.staging  Phoenix Code Pre-release
  *   production  io.phcode          Phoenix Code
  *
- * Code signing is not configured here. A local build is unsigned (the build scripts set
- * CSC_IDENTITY_AUTO_DISCOVERY=false). Signing is added for the CI release builds, see electron-port.md.
+ * A local build is unsigned (the build scripts set CSC_IDENTITY_AUTO_DISCOVERY=false). The release
+ * build in CI is signed: src-build/ciReleaseElectronInstaller.js sets PHOENIX_SIGN=true and the
+ * environment variables with the certificates. macOS: the app is signed and notarized, the DMG is
+ * signed (and notarized by that script). Windows: installer/winSign.js signs the files.
  *
  * Set PHOENIX_TEST_RUNNER=true to build the unpacked test runner app for Windows and macOS
  * (see buildElectronTestRunnerDir in src-build/createDistTestRelease.js).
@@ -35,6 +37,7 @@ const identifier = stageConfig.identifier; // "io.phcode.dev"
 
 const isLinux = process.platform === 'linux';
 const isTestRunner = process.env.PHOENIX_TEST_RUNNER === 'true';
+const isSigned = process.env.PHOENIX_SIGN === 'true';
 
 // "phoenix-code-experimental-build": the linux product name, binary name and StartupWMClass
 const kebabName = productName.toLowerCase().replace(/\s+/g, '-');
@@ -141,7 +144,10 @@ module.exports = {
         artifactName: `${dottedName}_\${version}_\${arch}_windows_portable.\${ext}`,
         icon: '../src-tauri/icons/icon.ico',
         // The test runner is left without icon and version info, it does not need them.
-        signAndEditExecutable: !isTestRunner
+        signAndEditExecutable: !isTestRunner,
+        // Signed release build: electron-builder gives every file to sign to this function.
+        // sha256 only, or it would sign every file twice.
+        ...(isSigned ? { sign: require('./installer/winSign.js'), signingHashAlgorithms: ['sha256'] } : {})
     },
 
     nsis: {
@@ -173,6 +179,10 @@ module.exports = {
         hardenedRuntime: true,
         entitlements: '../entitlements.plist',
         entitlementsInherit: '../entitlements.plist',
+        // Signed release build: electron-builder signs every binary in the app with the Developer ID
+        // certificate (CSC_LINK) and has Apple notarize the app (APPLE_ID,
+        // APPLE_APP_SPECIFIC_PASSWORD).
+        notarize: isSigned ? { teamId: process.env.APPLE_TEAM_ID } : false,
         extendInfo: {
             // The file types that Finder offers in "Open With". Finder sends the files as
             // open-file events, see main.js.
@@ -181,6 +191,11 @@ module.exports = {
     },
 
     dmg: {
+        // Signed release build: sign the DMG too. ciReleaseElectronInstaller.js then has Apple
+        // notarize it and staples the ticket to it, so that it opens without a warning offline.
+        sign: isSigned,
+        // no blockmap file: the DMG is not used for updates, and stapling would make it stale
+        writeUpdateInfo: false,
         // Phoenix.Code_5.6.0_x64.dmg, Phoenix.Code_5.6.0_aarch64.dmg
         artifactName: `${dottedName}_\${version}_${macArchName}.\${ext}`
     }
