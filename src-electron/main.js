@@ -13,7 +13,7 @@ process.stderr.write = (chunk, encoding, callback) => {
     return originalStderrWrite(chunk, encoding, callback);
 };
 
-const { registerAppIpcHandlers, terminateAllProcesses, filterCliArgs } = require('./main-app-ipc');
+const { registerAppIpcHandlers, terminateAllProcesses, filterCliArgs, handleMacOpenFile } = require('./main-app-ipc');
 const { registerFsIpcHandlers, getAppDataDir } = require('./main-fs-ipc');
 const { registerCredIpcHandlers, portTauriCredentials } = require('./main-cred-ipc');
 const { registerWindowIpcHandlers, registerWindow, setOnAllWindowsClosed } = require('./main-window-ipc');
@@ -396,19 +396,30 @@ app.on('quit-requested', (exitCode) => {
     gracefulShutdown(exitCode);
 });
 
+function sendSingleInstanceEventToWindows(payload) {
+    BrowserWindow.getAllWindows().forEach(win => {
+        if (!win.isDestroyed()) {
+            win.webContents.send('single-instance', payload);
+        }
+    });
+}
+
+// macOS: Finder "Open With", a double click on a file of ours, or a file dropped on the dock icon.
+// The event can come before the app is ready, so this is registered here and not in whenReady.
+app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    handleMacOpenFile(filePath, sendSingleInstanceEventToWindows);
+});
+
 // Handle second instance attempts - forward args to existing windows
 app.on('second-instance', (event, commandLine, workingDirectory) => {
     // Forward to all windows via IPC
     // Window focusing is handled by the renderer's singleInstanceHandler
     // Filter out internal electron args (executable and main.js script)
     const filteredArgs = filterCliArgs(commandLine);
-    BrowserWindow.getAllWindows().forEach(win => {
-        if (!win.isDestroyed()) {
-            win.webContents.send('single-instance', {
-                args: filteredArgs,
-                cwd: workingDirectory
-            });
-        }
+    sendSingleInstanceEventToWindows({
+        args: filteredArgs,
+        cwd: workingDirectory
     });
 });
 

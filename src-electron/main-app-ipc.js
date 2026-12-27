@@ -37,6 +37,33 @@ function filterCliArgs(args) {
         return resolvedArg !== normalizedMainScript;
     });
 }
+// macOS "Open With" and files dropped on the dock icon. Finder does not pass the files as
+// arguments, it sends an open-file event for each one (see main.js).
+// Files that arrive before the first window has read the arguments are kept here and given to
+// the windows as if they were arguments, so the app opens them as it opens files from the command line.
+const startupOpenFiles = [];
+// true once a window has read the arguments. A file that arrives after that goes to the windows
+// as a single-instance event, as a file opened through a second instance of the app does.
+let cliArgsRead = false;
+
+/**
+ * Handles a file that macOS asked the app to open.
+ * @param {string} filePath - absolute path of the file or folder
+ * @param {function(object)} sendSingleInstanceEvent - sends the payload to all windows
+ */
+function handleMacOpenFile(filePath, sendSingleInstanceEvent) {
+    if (!cliArgsRead) {
+        startupOpenFiles.push(filePath);
+        return;
+    }
+    // The first entry stands for the executable, as in an argument list. Phoenix ignores it.
+    // "macOSEvent" is what the Tauri shell sent for these events.
+    sendSingleInstanceEvent({
+        args: ["macOSEvent", filePath],
+        cwd: ""
+    });
+}
+
 // Map of instanceId -> { process, terminated }
 const spawnedProcesses = new Map();
 
@@ -149,7 +176,8 @@ function registerAppIpcHandlers() {
     // Filter out internal Electron args (main.js in dev mode)
     ipcMain.handle('get-cli-args', (event) => {
         assertTrusted(event);
-        return filterCliArgs(process.argv);
+        cliArgsRead = true;
+        return [...filterCliArgs(process.argv), ...startupOpenFiles];
     });
 
     // App path (repo root when running from source)
@@ -168,5 +196,6 @@ function registerAppIpcHandlers() {
 module.exports = {
     registerAppIpcHandlers,
     terminateAllProcesses,
-    filterCliArgs
+    filterCliArgs,
+    handleMacOpenFile
 };

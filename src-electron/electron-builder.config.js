@@ -167,7 +167,12 @@ module.exports = {
         category: 'public.app-category.developer-tools',
         hardenedRuntime: true,
         entitlements: '../entitlements.plist',
-        entitlementsInherit: '../entitlements.plist'
+        entitlementsInherit: '../entitlements.plist',
+        extendInfo: {
+            // The file types that Finder offers in "Open With". Finder sends the files as
+            // open-file events, see main.js.
+            CFBundleDocumentTypes: require('./installer/macDocumentTypes.json')
+        }
     },
 
     dmg: {
