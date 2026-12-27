@@ -1,0 +1,294 @@
+[
+    {
+        "CFBundleTypeName": "Document",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeOSTypes": [
+            "****"
+        ],
+        "CFBundleTypeExtensions": [
+            "gif",
+            "jpe",
+            "jpeg",
+            "jpg",
+            "png"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Text files",
+        "CFBundleTypeRole": "Editor",
+        "LSItemContentTypes": [
+            "public.text",
+            "public.source-code",
+            "public.script",
+            "public.shell-script"
+        ]
+    },
+    {
+        "CFBundleTypeName": "HTML source",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "htm",
+            "html",
+            "shtm",
+            "shtml",
+            "xhtml",
+            "cfm",
+            "cfml",
+            "cfc",
+            "dhtml",
+            "xht",
+            "tpl",
+            "twig",
+            "hbs",
+            "handlebars",
+            "kit",
+            "jsp",
+            "aspx"
+        ]
+    },
+    {
+        "CFBundleTypeName": "JavaScript source",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "js",
+            "jsx"
+        ]
+    },
+    {
+        "CFBundleTypeName": "CSS source",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "css",
+            "less"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Markdown",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "md",
+            "mkd",
+            "mkdn",
+            "mdown",
+            "markdown"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Groovy source",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "groovy"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Groovy source",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "groovy"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Properties",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "ini",
+            "properties"
+        ]
+    },
+    {
+        "CFBundleTypeName": "SCSS",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "scss"
+        ]
+    },
+    {
+        "CFBundleTypeName": "EJS",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "ejs"
+        ]
+    },
+    {
+        "CFBundleTypeName": "JSON",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "json"
+        ]
+    },
+    {
+        "CFBundleTypeName": "XML",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "svg",
+            "xml",
+            "wxs",
+            "wxl",
+            "wsdl",
+            "rss",
+            "atom",
+            "rdf",
+            "xslt",
+            "xul",
+            "xbl",
+            "mathml",
+            "config"
+        ]
+    },
+    {
+        "CFBundleTypeName": "PHP",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "php",
+            "php3",
+            "php4",
+            "php5",
+            "phtm",
+            "phtml"
+        ]
+    },
+    {
+        "CFBundleTypeName": "C",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "c",
+            "h",
+            "i"
+        ]
+    },
+    {
+        "CFBundleTypeName": "C++",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "cc",
+            "cp",
+            "cpp",
+            "c++",
+            "cxx",
+            "hh",
+            "hpp",
+            "hxx",
+            "h++",
+            "ii"
+        ]
+    },
+    {
+        "CFBundleTypeName": "C#",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "cs",
+            "cshtml",
+            "asax",
+            "ashx"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Java",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "java"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Scala",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "scala",
+            "sbt"
+        ]
+    },
+    {
+        "CFBundleTypeName": "CoffeeScript",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "coffee",
+            "cf",
+            "cson"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Clojure",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "clj"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Perl",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "pl",
+            "pm"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Ruby",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "rb",
+            "ru",
+            "gemspec",
+            "rake"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Python",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "py",
+            "pyw",
+            "wsgi"
+        ]
+    },
+    {
+        "CFBundleTypeName": "SASS",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "sass"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Lua",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "lua"
+        ]
+    },
+    {
+        "CFBundleTypeName": "SQL",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "sql"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Diff",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "diff",
+            "patch"
+        ]
+    },
+    {
+        "CFBundleTypeName": "YAML",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "yaml",
+            "yml"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Haxe",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "hx"
+        ]
+    },
+    {
+        "CFBundleTypeName": "Bash",
+        "CFBundleTypeRole": "Editor",
+        "CFBundleTypeExtensions": [
+            "sh"
+        ]
+    }
+]
