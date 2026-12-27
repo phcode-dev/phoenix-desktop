@@ -74,6 +74,24 @@ function adHocSignUnsignedMacApp(context) {
     execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' });
 }
 
+// The languages of the Windows installer: those of the Tauri installer (tauri.conf.json,
+// bundle.windows.nsis.languages) that electron-builder can build. Left out, because
+// electron-builder has no usable id for them: Asturian, Bosnian, Esperanto, Farsi, Kurdish,
+// Luxembourgish, Norwegian Nynorsk, Scots Gaelic, Serbian (Latin), Slovenian, Uzbek. Hindi is left
+// out because its language file in the NSIS that electron-builder uses (3.0.4.1) does not compile.
+// Also left out (owner decision, 2026-12-27): the languages whose NSIS language file lacks some
+// texts, which makes NSIS warn and electron-builder fail the build: Afrikaans, Breton, Bulgarian,
+// Catalan, Croatian, Estonian, Galician, Georgian, Greek, Icelandic, Irish, Latvian, Lithuanian,
+// Macedonian, Malay, Pashto, Romanian, Serbian, Welsh. The installer is in English for them.
+// electron-builder has its own texts (the install for one user or all users, the app is running)
+// in the languages it bundles; in the other languages these few texts are in English.
+const WINDOWS_INSTALLER_LANGUAGES = [
+    'en_US', 'sq_AL', 'ar_SA', 'hy_AM', 'eu_ES', 'be_BY', 'co_FR', 'cs_CZ', 'da_DK', 'nl_NL', 'fi_FI',
+    'fr_FR', 'de_DE', 'he_IL', 'hu_HU', 'id_ID', 'it_IT', 'ja_JP', 'ko_KR', 'mn_MN', 'nb_NO', 'pl_PL',
+    'pt_PT', 'pt_BR', 'ru_RU', 'zh_CN', 'sk_SK', 'es_ES', 'sv_SE', 'tt_RU', 'th_TH', 'zh_TW', 'tr_TR',
+    'uk_UA', 'vi_VN'
+];
+
 module.exports = {
     afterPack: adHocSignUnsignedMacApp,
 
@@ -89,6 +107,7 @@ module.exports = {
         '!src-node/**',
         '!bin/**',
         '!phoenix-dist/**',
+        '!installer/**',
         '!electron-builder.config.js'
     ],
 
@@ -128,6 +147,14 @@ module.exports = {
         perMachine: false,
         allowElevation: true,
         allowToChangeInstallationDirectory: false,
+        // The page with the licence agreement, as in the Tauri installer. The text is a copy of
+        // src-tauri/license/phoenix-eula. See src-tauri/license/readme.md before changing it.
+        license: 'installer/license.txt',
+        // The installer asks for its language at start (not in a silent install).
+        displayLanguageSelector: true,
+        installerLanguages: WINDOWS_INSTALLER_LANGUAGES,
+        // removes the Tauri install of the user
+        include: 'installer/installer.nsh',
         shortcutName: productName,
         uninstallDisplayName: productName,
         // Phoenix.Code_5.6.0_x64-setup.exe, Phoenix.Code_5.6.0_arm64-setup.exe
