@@ -433,10 +433,30 @@ out on either line without touching the other.
 | | Tauri line (frozen, stop gap) | Electron line |
 | --- | --- | --- |
 | `phoenix` release branch | `tauri` | `electron` (new) |
-| `phoenix-desktop` source branch | `tauri` (new, cut from `main` before Tauri is removed) | `main` |
+| `phoenix-desktop` source branch | `tauri` (new, cut from `prod` at 5.5.13) | `main` |
 | `phoenix-desktop` build branches | `prodTauri` (new) | `dev`, `staging`, `prod` |
 | Update JSON folder | `docs/tauri/` | `docs/electron/` (new) |
 | Versions | 5.5.x, patch bumps only | 5.6.0 and up |
+
+### Status (2026-12-27): Tauri line set up, Electron line still to do
+
+Done:
+
+- `phoenix-desktop` `tauri`: cut from `prod` at the 5.5.13 release (not from `main`, which
+  already has Electron shell changes). Its production build workflow runs on a push to
+  `prodTauri`, the dev and staging build workflows are removed, and the pull request tests run
+  for pull requests against `tauri`.
+- `phoenix-desktop` `prodTauri`: created at the same 5.5.13 commit. Merge `tauri` into it to
+  build. Bump the version first, a build of 5.5.13 would collide with the released tag.
+- `phoenix-desktop` `ai` (to be merged to `main`): `update-phcode-build.yml` picks the target
+  branch from the pushed phcode branch, and `update-phcode-build.js` records that branch.
+- `phoenix` `ai-tauri` (to be merged to `tauri`, after the change above is on desktop `main`):
+  removes the automatic patch bump from the Tauri line. A merge to `tauri` sends the dispatch.
+
+Still to do, all on the Electron line: the `phoenix` `electron` branch and its triggers
+(`tauri-deploy.yml`, `patch-version-bump.yml`, `tranlate-languages.yml`), `docs/electron/`,
+`isElectron` and the two pull requests in `updateNotification`, and the Electron build
+workflows.
 
 ### phoenix repo
 
@@ -448,9 +468,10 @@ out on either line without touching the other.
 - The Electron line reads its updates from `https://updates.phcode.io/electron/...`: change
   `app_update_url` in `src/config.json`, `brackets.config.staging.json` and
   `brackets.config.dist.json` on the Electron line only.
-- The `desktop-*-test-pull.yml` workflows check out `phoenix-desktop`. On the `tauri` branch
-  they must take the desktop `tauri` branch.
-- Version bump workflows act on the Electron line. The `tauri` branch is bumped by hand.
+- The `desktop-*-test-pull.yml` workflows only run for pull requests against `main`, so they
+  need no change for the `tauri` branch.
+- Version bump workflows act on the Electron line. The `tauri` branch is bumped by hand
+  (`npm run _patchVersionBump` on that branch).
 
 ### phoenix-desktop repo
 
