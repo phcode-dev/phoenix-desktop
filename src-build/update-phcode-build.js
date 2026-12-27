@@ -15,6 +15,10 @@ process.argv.forEach(function (val, index, array) {
 
 const commitHash = process.argv[2];
 console.log("Commit hash to update to is: ", commitHash);
+// optional: the phoenix branch that the commit was pushed to (`tauri` or `electron`). When given,
+// it is recorded in package.json so that the build clones that branch.
+const phoenixBranch = process.argv[3];
+console.log("Phoenix branch to update from is: ", phoenixBranch || "(unchanged)");
 
 async function pwd() {
     const pwd =  process.cwd();
@@ -31,6 +35,9 @@ let packageJSON = JSON.parse(fs.readFileSync(packageJSONPath, 'utf-8'));
 
 
 const phoenixRepo = packageJSON.phoenixRepo;
+if(phoenixBranch){
+    phoenixRepo.branch = phoenixBranch;
+}
 console.log(`Cloning`, phoenixRepo);
 if(!fs.existsSync(phoenixProjectPath)){
     await $`git clone ${phoenixRepo.gitClonrUrl} --branch ${phoenixRepo.branch}`;
