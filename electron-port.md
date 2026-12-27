@@ -260,6 +260,41 @@ The Tauri workflows and `src-tauri/` live on in the `tauri` branch (12). Remove 
 platform. Add build scripts for Windows and macOS installers next to `build:appimage`. Update
 `README.md`, which still describes Tauri.
 
+### 5.6 Signed build in CI (done 2026-12-27)
+
+`npm run _ci-releaseElectronInstaller` builds the signed installers for the architecture of
+the runner. electron-builder stays at 24.13.3; the options below are those of that version.
+
+- Windows: `win.sign` is `src-electron/installer/winSign.js`, which calls `AzureSignTool` with
+  the `AZURE_` secrets, sha256 only. The workflow installs it with
+  `dotnet tool install --global AzureSignTool`. electron-builder gives it the app exe, every
+  exe in the resources (so also in `src-node`), `elevate.exe`, the uninstaller and the
+  installer. A file that has a valid signature of its publisher keeps it: `phnode.exe`
+  (OpenJS Foundation), `OpenConsole.exe` of node-pty (Microsoft), `claude.exe` (Anthropic).
+  `winpty-agent.exe` of node-pty has none and gets ours. The portable zip is made from the
+  signed app folder.
+- macOS: `CSC_LINK` = `APPLE_CERTIFICATE`, `CSC_KEY_PASSWORD` = `APPLE_CERTIFICATE_PASSWORD`,
+  `APPLE_APP_SPECIFIC_PASSWORD` = `APPLE_PASSWORD`, `APPLE_ID`, and `mac.notarize.teamId` =
+  `APPLE_TEAM_ID`. electron-builder signs every binary in the app and notarizes and staples
+  the app. `dmg.sign` signs the DMG; the script then runs `notarytool submit --wait` and
+  `stapler staple` on the DMG.
+- The script checks the result and fails the build otherwise: `codesign --verify --deep
+  --strict`, Gatekeeper (`spctl`) and `stapler validate` for the app and the DMG;
+  a valid signature with a time stamp for the installer, the app exe, `elevate.exe` and
+  `phnode.exe`.
+- Results of the test run (dev stage, version 5.6.0), about 11 to 20 minutes a job:
+
+  | Runner | Result |
+  | --- | --- |
+  | `windows-latest` | installer 269 MB and zip 354 MB, signed by CORE.AI SCIENTIFIC TECHNOLOGIES PRIVATE LIMITED |
+  | `windows-11-arm` | installer 267 MB and zip 345 MB, signed the same. First native ARM64 build |
+  | `macos-15` | DMG 329 MB; app and DMG "Notarized Developer ID", stapled |
+  | `macos-15-intel` | DMG; app and DMG "Notarized Developer ID", stapled |
+
+- Not checked yet: that the signed installers install and run on a clean machine, and that the
+  macOS keychain entries of the Tauri app are readable (the probe in 2 found the same
+  designated requirement with 26.18.0).
+
 ## 6. Open with
 
 ### macOS
@@ -427,8 +462,9 @@ Local builds of the installers work (unsigned). What is left, in order:
 - [x] 5. Portable zip: `Phoenix.Code_<v>_<arch>_windows_portable.zip`, the `zip` target of
       `releaseDistBundle`. Same layout as the Tauri zip (the exe at the top). The x64 zip
       unpacks and runs. In a portable copy the updater must not run the installer: part of 8.
-- [ ] 6. Signing in the `_ci` release scripts: Windows with the Azure certificate; macOS signing
-      and notarization of the app, `phnode` and the DMG with the same identity.
+- [x] 6. Signing in the `_ci` release scripts: `npm run _ci-releaseElectronInstaller`
+      (`src-build/ciReleaseElectronInstaller.js`), after `npm run _ci-release:<stage>`. It uses
+      the secrets of the Tauri builds. Tested on a temporary branch on 2026-12-27, see 5.6.
 - [ ] 7. Windows and macOS jobs in `electron-build.yml`: build, sign, upload, and fill
       `platforms` in `latest.json`.
 - [ ] 8. Auto update in the Electron app for Windows and macOS. An all users install only
