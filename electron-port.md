@@ -221,11 +221,16 @@ The Tauri workflows and `src-tauri/` live on in the `tauri` branch (12). Remove 
   `copy_sign_tool.exe`, `signtool.exe` and `secrets.json` are not needed.
 - Licence page and the language list from `tauri.conf.json` (`nsis.license`, languages).
 - ARM64:
-  - Add a `win-arm64` asset to `phcode-dev/phnode` releases (Node publishes that build), then
-    teach `downloadNodeBinary.js` and `getSideCarBinName` about it.
-  - Check that every native dependency of `phoenix/src-node` has a Windows ARM64 build
-    (lmdb, msgpackr-extract, node-pty, sharp, the ripgrep in claude-code). Build on
-    `windows-11-arm` and run the test suite there.
+  - Done 2026-12-27: `phcode-dev/phnode` releases have a `win-arm64` asset, and
+    `getSideCarBinName` knows it.
+  - Native dependencies of `phoenix/src-node` on Windows ARM64, checked in a build on
+    2026-12-27: lmdb, node-pty, the `claude.exe` of claude-agent-sdk and keytar (in the shell)
+    have ARM64 binaries. msgpackr-extract has none; msgpackr then uses its JavaScript code.
+    Still to do: build on `windows-11-arm` and run the test suite there.
+  - A build for the other architecture (`arch=` option of `createDistRelease.js`) installs
+    `src-node` with `npm ci --cpu=<arch> --ignore-scripts`. With the install scripts, lmdb and
+    msgpackr-extract compile from source, because their prebuilt binary does not load in the
+    node of the build machine.
   - Add `windows_arm64` to `docs/install.json`. The website needs a change to use it.
 - Per user install folder: the electron-builder default, `%LOCALAPPDATA%\Programs\<Product name>`
   (owner decision, 2026-12-27; the Tauri install folder `%LOCALAPPDATA%\<Product name>` is not
@@ -411,8 +416,17 @@ Local builds of the installers work (unsigned). What is left, in order:
 - [x] 1. Open with on Windows: registry entries in the installer (`openWith.nsh`).
 - [x] 2. Open with on macOS: document types in the app, `open-file` in the shell.
 - [x] 3. Licence page and language selection in the Windows installer (35 languages), status text and a moving progress bar during the install.
-- [ ] 4. Windows ARM64 and Intel Mac builds. Not built or run yet.
-- [ ] 5. Portable zip: `Phoenix.Code_<v>_x64_windows_portable.zip` from the unpacked app.
+- [x] 4. Windows ARM64 and Intel Mac builds. `npm run releaseDistBundle -- arch=x64|arm64`
+      builds for the other architecture (2026-12-27).
+  - [x] Intel Mac: built on Apple Silicon, all binaries x86_64, starts under Rosetta.
+        Not run on an Intel Mac.
+  - [x] Windows ARM64: the installer and the zip build on x64 with the script; all binaries
+        are ARM64. The `phnode` release has the `win-arm64` asset since 24.24.0 (uploaded by
+        hand; later releases get it from `platforms.json`). Not run on an ARM64 machine yet:
+        do that on `windows-11-arm` in CI (7).
+- [x] 5. Portable zip: `Phoenix.Code_<v>_<arch>_windows_portable.zip`, the `zip` target of
+      `releaseDistBundle`. Same layout as the Tauri zip (the exe at the top). The x64 zip
+      unpacks and runs. In a portable copy the updater must not run the installer: part of 8.
 - [ ] 6. Signing in the `_ci` release scripts: Windows with the Azure certificate; macOS signing
       and notarization of the app, `phnode` and the DMG with the same identity.
 - [ ] 7. Windows and macOS jobs in `electron-build.yml`: build, sign, upload, and fill
@@ -478,7 +492,7 @@ out on either line without touching the other.
 | `phoenix-desktop` source branch | `tauri` (new, cut from `prod` at 5.5.13) | `main` |
 | `phoenix-desktop` build branches | `prodTauri` (new) | `dev`, `staging`, `prod` |
 | Update JSON folder | `docs/tauri/` | `docs/electron/` (new) |
-| Versions | 5.5.x, patch bumps only | 5.6.0 and up |
+| Versions | 5.5.x, patch bumps only | 26.0.0 and up: the major version is the year (5.6.0 until `phoenix` `main` is next merged into `electron`) |
 
 ### Status (2026-12-27): branches and workflow scaffolding done
 
