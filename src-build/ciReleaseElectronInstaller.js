@@ -8,7 +8,7 @@
  * environment variables AZURE_KEY_VAULT_URI, AZURE_CLIENT_ID, AZURE_TENANT_ID,
  * AZURE_CLIENT_SECRET, AZURE_CERT_NAME.
  *
- * macOS: the DMG. electron-builder signs the app and every binary in it with the Developer ID
+ * macOS: the DMG, and the `.app.tar.gz` that the app updater installs. electron-builder signs the app and every binary in it with the Developer ID
  * certificate and has Apple notarize the app. This script then has Apple notarize the DMG and
  * staples the ticket to it. Needs APPLE_CERTIFICATE (the .p12 file in base64),
  * APPLE_CERTIFICATE_PASSWORD, APPLE_ID, APPLE_PASSWORD (an app specific password) and
@@ -93,6 +93,16 @@ function notarizeAndVerifyMac() {
         '--verbose=2', dmgPath]);
     console.log(withoutTeamId(dmgCheck.trim()));
     console.log('The DMG is signed, notarized and stapled.');
+
+    // The update of an installed app: the app updater downloads this archive and puts the app in
+    // it in place of the installed one. tar keeps the symbolic links of the app.
+    // Phoenix.Code_26.0.0_aarch64.dmg -> Phoenix.Code_26.0.0_aarch64.app.tar.gz
+    const archivePath = dmgPath.replace(/\.dmg$/, '.app.tar.gz');
+    console.log(`\nPacking ${basename(archivePath)}...`);
+    execFileSync('tar', ['-czf', archivePath, '-C', join(distDir, appDir), appName], {
+        stdio: 'inherit',
+        env: { ...process.env, COPYFILE_DISABLE: '1' } // no ._ files in the archive
+    });
 }
 
 function verifyWindows() {

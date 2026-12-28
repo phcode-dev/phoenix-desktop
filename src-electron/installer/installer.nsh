@@ -1,6 +1,9 @@
 ; Additions to the electron-builder NSIS installer (nsis.include in electron-builder.config.js).
 ;
 ; 1. Writes the "Open with" registry entries (openWith.nsh).
+; 3. Update mode: the app starts the installer with `--updated /currentuser` (or `/allusers`) to
+; install an update when it quits. The installer then asks nothing: no language, licence or
+; finish page, only the progress page, and it closes by itself.
 ; 2. Removes the Tauri install of the user. Without this, Windows lists the app twice and the
 ; Start menu has two entries, because the Electron app installs to a different folder
 ; (%LOCALAPPDATA%\Programs\<Product name>, or Program Files for all users).
@@ -68,6 +71,9 @@
   ; This file is read before the electron-builder scripts. What is in this macro is put after
   ; their declarations.
   !macro customHeader
+    ; "1" while the installer is made silent to keep the language dialog away, see preInit
+    Var PhoenixUpdateMode
+
     ; needed by _CHECK_APP_RUNNING. electron-builder leaves them out when customCheckAppRunning is set.
     !include "getProcessInfo.nsh"
     Var pid
@@ -95,8 +101,46 @@
     FunctionEnd
   !macroend
 
-  ; Runs at the start of the installer.
+  ; Runs first in the installer, before the language dialog.
+  !macro preInit
+    ; Update mode: the language dialog is not shown in a silent installer, so be silent until
+    ; customInit. The installer then uses the language of Windows.
+    ${If} ${isUpdated}
+    ${AndIfNot} ${Silent}
+      StrCpy $PhoenixUpdateMode "1"
+      SetSilent silent
+    ${EndIf}
+  !macroend
+
+  ; The last page. As the page of electron-builder (run the app when the installer closes), but
+  ; not shown in update mode: the installer then closes after the progress page.
+  !macro customFinishPage
+    Function PhoenixStartApp
+      ${if} ${isUpdated}
+        StrCpy $1 "--updated"
+      ${else}
+        StrCpy $1 ""
+      ${endif}
+      ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"
+    FunctionEnd
+
+    Function PhoenixSkipFinishPageInUpdate
+      ${If} ${isUpdated}
+        Abort
+      ${EndIf}
+    FunctionEnd
+
+    !define MUI_PAGE_CUSTOMFUNCTION_PRE PhoenixSkipFinishPageInUpdate
+    !define MUI_FINISHPAGE_RUN
+    !define MUI_FINISHPAGE_RUN_FUNCTION "PhoenixStartApp"
+    !insertmacro MUI_PAGE_FINISH
+  !macroend
+
+  ; Runs at the start of the installer, after the language dialog.
   !macro customInit
+    ${If} $PhoenixUpdateMode == "1"
+      SetSilent normal
+    ${EndIf}
     ; The elevated copy of the installer that does an install for all users. It does not run the
     ; check for the running app below, and it can be a different (administrator) user: remove the
     ; Tauri install as the user who started the installer.
@@ -115,6 +159,19 @@
       SetDetailsPrint textonly
     ${EndIf}
     DetailPrint "Closing ${PRODUCT_NAME} if it is running..."
+    ; Update mode: the app started this installer as it was quitting. Give it up to 15 seconds
+    ; to save its state and exit by itself, before _CHECK_APP_RUNNING closes what is left.
+    ${If} ${isUpdated}
+      StrCpy $R1 0
+      ${Do}
+        !insertmacro FIND_PROCESS "${APP_EXECUTABLE_FILENAME}" $R0
+        ${If} $R0 != 0
+          ${ExitDo}
+        ${EndIf}
+        Sleep 500
+        IntOp $R1 $R1 + 1
+      ${LoopUntil} $R1 >= 30
+    ${EndIf}
     !insertmacro _CHECK_APP_RUNNING
     DetailPrint "Checking for an earlier install of ${PRODUCT_NAME}..."
     Call PhoenixUninstallTauri
