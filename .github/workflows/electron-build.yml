@@ -154,8 +154,8 @@ jobs:
 
   # The Windows and macOS installers. Every target is built on its own native runner, so each
   # gets the native modules of its architecture and nothing is passed between the jobs.
-  #   macos-15         Phoenix.Code_<version>_aarch64.dmg
-  #   macos-15-intel   Phoenix.Code_<version>_x64.dmg
+  #   macos-15         Phoenix.Code_<version>_aarch64.dmg, _aarch64.app.tar.gz (for the app updater)
+  #   macos-15-intel   Phoenix.Code_<version>_x64.dmg, _x64.app.tar.gz
   #   windows-latest   Phoenix.Code_<version>_x64-setup.exe, _x64_windows_portable.zip
   #   windows-11-arm   Phoenix.Code_<version>_arm64-setup.exe, _arm64_windows_portable.zip
   # `_ci-releaseElectronInstaller` signs them (macOS: also notarizes) and fails if a signature is
@@ -216,6 +216,7 @@ jobs:
             ./src-electron/dist/*-setup.exe
             ./src-electron/dist/*_windows_portable.zip
             ./src-electron/dist/*.dmg
+            ./src-electron/dist/*.app.tar.gz
           fail_on_unmatched_files: false
           tag_name: ${{ needs.create-release.outputs.tag }}
           draft: true

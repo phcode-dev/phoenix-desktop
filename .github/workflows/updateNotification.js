@@ -107,6 +107,12 @@ const MAC_M1_NAME_SUFFIX = "_aarch64.dmg";
 const WINDOWS_ARM64_NAME_SUFFIX = "_arm64-setup.exe";
 // "phoenix-code-experimental-build_3.4.2.AppImage"
 const LINUX_APPIMAGE_NAME_SUFFIX = ".AppImage";
+// The archives of the macOS app that the app updater of the Electron app installs. The DMGs
+// above are what the download page links to.
+// "Phoenix.Code_26.0.0_x64.app.tar.gz"
+const MAC_INTEL_UPDATE_NAME_SUFFIX = "_x64.app.tar.gz";
+// "Phoenix.Code_26.0.0_aarch64.app.tar.gz"
+const MAC_M1_UPDATE_NAME_SUFFIX = "_aarch64.app.tar.gz";
 // "phoenix-code-experimental-build_3.4.2.AppImage.sig"
 const LINUX_APPIMAGE_SIG_SUFFIX = ".AppImage.sig";
 function _getDownloadURLByNameSuffix(releaseAssets, suffix) {
@@ -121,20 +127,21 @@ function _getDownloadURLByNameSuffix(releaseAssets, suffix) {
     throw new Error(`Could not locate ${LATEST_JSON_GITHUB_RELEASE} file in github releases.`);
 }
 
-// The installers of an Electron release for Windows and macOS, by the platform key that the
-// Electron app looks up (`<windows|darwin>-<process.arch>`). The Tauri keys (`windows-x86_64`,
-// `darwin-x86_64`, `darwin-aarch64`) are not used here, so the two never clash.
+// What the app updater of the Electron app installs on Windows and macOS, by the platform key
+// that the app looks up (`<windows|darwin>-<process.arch>`): the setup exe on Windows, the
+// archive of the app on macOS (not the DMG). The Tauri keys (`windows-x86_64`, `darwin-x86_64`,
+// `darwin-aarch64`) are not used here, so the two never clash.
 const ELECTRON_INSTALLER_SUFFIX_FOR_PLATFORM = {
     "windows-x64": WINDOWS_X64_NAME_SUFFIX,
     "windows-arm64": WINDOWS_ARM64_NAME_SUFFIX,
-    "darwin-x64": MAC_INTEL_NAME_SUFFIX,
-    "darwin-arm64": MAC_M1_NAME_SUFFIX
+    "darwin-x64": MAC_INTEL_UPDATE_NAME_SUFFIX,
+    "darwin-arm64": MAC_M1_UPDATE_NAME_SUFFIX
 };
 
 /**
- * Adds the Windows and macOS installers of an Electron release to `platforms` of its latest.json.
- * An installer that the release does not have gets no entry. There is no `signature`: these
- * installers carry the code signature of the publisher, which the updater has to check.
+ * Adds the Windows and macOS updates of an Electron release to `platforms` of its latest.json.
+ * A file that the release does not have gets no entry. There is no `signature`: these files
+ * carry the code signature of the publisher, which the app updater checks before it installs.
  * @param {Object} latestJSON
  * @param {Array<{name: string, browser_download_url: string}>} releaseAssets
  */
