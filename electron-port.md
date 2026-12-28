@@ -495,6 +495,11 @@ Notes from the test:
   disk and kills itself. Tested on the Mac with a patched copy of the local build: with the
   prompt waiting the app is gone 1 s after the quit command and after `app.quit()`, before the
   fix it stayed in both cases; with no keychain call out the normal exit runs as before.
+  Changed after that test: a quit no longer forces the exit for any call that is out. Each
+  call gets up to 10 s, counted from its own start (`KEYCHAIN_CALL_MAX_WAIT_MS` in `main.js`,
+  `waitForPendingKeychainCalls` in `main-cred-ipc.js`). When the calls return in that time the
+  normal exit runs, only a call that is out for longer forces the exit. This version was not
+  run on the Mac with a prompt waiting.
 - Windows quits cleanly in every step.
 
 Not tested: Intel Mac, Windows ARM64, an all users install on Windows, an update while several
@@ -648,9 +653,22 @@ Local builds of the installers work (unsigned). What is left, in order:
 
 Open questions:
 
-- What does the Tauri app keep in the storage of its webview (localStorage, IndexedDB, a login
-  session)? It is not carried over to Electron, which has its own browser profile. Audit in
-  `phoenix` before the bridge release. Data kept as files in the app data folder is carried over.
+- Storage of the Tauri webview (audit of the phoenix `tauri` branch, 2026-12-28). It is not
+  carried over, Electron has its own browser profile. No user data is lost: on desktop PhStore
+  is a file dump plus LMDB in the app data folder, preferences, extensions and projects are
+  files, the login is in the keychain, and IndexedDB and the Cache API are only used in the
+  browser build. What the desktop app keeps only in `localStorage`:
+  - `PH_HEALTH_DISABLED`, the copy of the "send health data" preference that is read at boot.
+    A user who opted out starts the Electron app once with it unset: Bugsnag is set up and
+    metrics run until the preference is read at app ready (`HealthDataManager.js`).
+  - `PH_EXTENSION_TAKEDOWN_LIST`, the cached list of extensions that must not load. Empty at
+    the first Electron start, so an installed extension on that list loads once.
+  - Caches and debug flags that are rebuilt or do not matter: boot variables, cache version
+    keys, the extension registry version, the analytics id of the metrics window, the last git
+    clone folder, node inspector and logging flags, dev overrides.
+  The opt out can be fixed in the Electron app alone, the preference is in a file. The takedown
+  list exists nowhere else: either the bridge also writes it to PhStore, or the Electron app
+  fetches it before it loads user extensions at its first start.
 - Not tested yet in the Windows installer: the all users install, the pages of the interactive
   install, an install while the Tauri app runs.
 
