@@ -1,4 +1,4 @@
-const { app, BrowserWindow, protocol, Menu, ipcMain, net } = require('electron');
+const { app, BrowserWindow, protocol, Menu, ipcMain, net, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -15,7 +15,7 @@ process.stderr.write = (chunk, encoding, callback) => {
 
 const { registerAppIpcHandlers, terminateAllProcesses, filterCliArgs, handleMacOpenFile } = require('./main-app-ipc');
 const { registerFsIpcHandlers, getAppDataDir } = require('./main-fs-ipc');
-const { registerCredIpcHandlers, portTauriCredentials } = require('./main-cred-ipc');
+const { registerCredIpcHandlers, portTauriCredentials, hasPendingKeychainCalls } = require('./main-cred-ipc');
 const { registerWindowIpcHandlers, registerWindow, setOnAllWindowsClosed } = require('./main-window-ipc');
 const { assertTrusted } = require('./ipc-security');
 const { getWindowOptions, trackWindowState, DEFAULTS } = require('./window-state');
@@ -255,6 +255,40 @@ async function createWindow() {
 
 let isShuttingDown = false;
 let pendingExitCode = 0;
+let isForcingExit = false;
+
+/**
+ * Ends the app while a keychain call has not returned.
+ *
+ * macOS holds a keychain read for as long as its permission prompt is on screen. It asks when the entry
+ * was saved by an app with another signature, Eg. a development build. The call sits in a worker thread of
+ * Node, and Node waits for that thread when the app exits: app.exit() and process.exit() close the windows
+ * and then never return, and the app stays in the dock without a window. Only a kill ends the process.
+ * So we do what the normal exit does first (stop our processes, close the windows, write the web storage
+ * to disk) and then kill ourselves. The exit code is lost, the process ends with the signal.
+ */
+async function exitWithPendingKeychainCall() {
+    if (isForcingExit) {
+        return;
+    }
+    isForcingExit = true;
+    console.warn('A keychain call has not returned (a keychain prompt may be waiting), forcing the exit.');
+    try {
+        await terminateAllProcesses();
+        for (const win of BrowserWindow.getAllWindows()) {
+            if (!win.isDestroyed()) {
+                win.destroy();
+            }
+        }
+        session.defaultSession.flushStorageData();
+        await session.defaultSession.cookies.flushStore();
+        // flushStorageData only starts the write
+        await new Promise(resolve => setTimeout(resolve, 500));
+    } catch (err) {
+        console.error('Error before the forced exit:', err);
+    }
+    process.kill(process.pid, 'SIGKILL');
+}
 
 async function gracefulShutdown(exitCode = 0) {
     // If non-zero exit code, always update (failure takes precedence)
@@ -268,6 +302,10 @@ async function gracefulShutdown(exitCode = 0) {
     console.log('Initiating graceful shutdown...');
     try {
         await terminateAllProcesses();
+        if (hasPendingKeychainCalls()) {
+            await exitWithPendingKeychainCall();
+            return;
+        }
         app.exit(pendingExitCode);
     } catch (err) {
         console.error('Error during shutdown:', err);
@@ -499,6 +537,16 @@ app.whenReady().then(async () => {
 
 app.on('window-all-closed', () => {
     gracefulShutdown(0);
+});
+
+// A quit that Electron runs by itself (Cmd+Q, the dock menu, a log out) ends the app once the windows are
+// closed, without coming through gracefulShutdown's exit. It must not reach the normal exit either while a
+// keychain call is out.
+app.on('will-quit', (event) => {
+    if (hasPendingKeychainCalls()) {
+        event.preventDefault();
+        exitWithPendingKeychainCall();
+    }
 });
 
 // macOS: When dock icon is clicked and no windows are open, create a new window.

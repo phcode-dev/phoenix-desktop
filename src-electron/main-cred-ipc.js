@@ -9,8 +9,30 @@ const windowTrustMap = new Map(); // webContentsId -> { key, iv }
 
 // Keytar for system keychain (libsecret on Linux, Keychain on macOS, Credential Vault on Windows)
 let keytar = null;
+// Keychain calls that have not returned yet. macOS holds a call for as long as its keychain permission
+// prompt is on screen, and the app cannot exit the normal way while one is out: see
+// exitWithPendingKeychainCall in main.js.
+let pendingKeychainCalls = 0;
+
+function trackKeychainCalls(keytarModule) {
+    const tracked = {};
+    for (const name of ['getPassword', 'setPassword', 'deletePassword']) {
+        tracked[name] = (...args) => {
+            pendingKeychainCalls++;
+            return keytarModule[name](...args).finally(() => {
+                pendingKeychainCalls--;
+            });
+        };
+    }
+    return tracked;
+}
+
+function hasPendingKeychainCalls() {
+    return pendingKeychainCalls > 0;
+}
+
 try {
-    keytar = require('keytar');
+    keytar = trackKeychainCalls(require('keytar'));
 } catch (e) {
     console.warn('keytar not available, credential storage will not work');
 }
@@ -165,4 +187,7 @@ function clearTrustOnNavigation(webContentsId, windowLabel) {
     }
 }
 
-module.exports = { portTauriCredentials, registerCredIpcHandlers, cleanupWindowTrust, clearTrustOnNavigation };
+module.exports = {
+    portTauriCredentials, registerCredIpcHandlers, cleanupWindowTrust, clearTrustOnNavigation,
+    hasPendingKeychainCalls
+};
