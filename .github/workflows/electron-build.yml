@@ -4,12 +4,11 @@ name: 'Electron build (reusable)'
 # It is called by electron-build-dev.yml, electron-build-staging.yml and electron-build-prod.yml,
 # which run on a push to `dev`, `staging` and `prod`.
 #
-# This is the Electron line (`main`, 5.6 and up). The Tauri 5.5.x line is built from the
+# This is the Electron line (`main`, 26.0 and up). The Tauri 5.5.x line is built from the
 # `tauri` / `prodTauri` branches and has its own workflow there. See electron-port.md.
 #
-# Status: scaffolding. Only the Linux AppImage is built today. The Windows and macOS installer
-# jobs are still to be added (see the marker below). Until then a release from here has no
-# Windows or macOS assets.
+# A release has the Linux AppImage and, each built and signed on its own native runner, the
+# Windows installer and portable zip (x64, ARM64) and the macOS DMG (Apple Silicon, Intel).
 on:
   workflow_call:
     inputs:
@@ -153,22 +152,83 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-  # ---------------------------------------------------------------------------------------------
-  # TODO Electron installers (electron-port.md, section 5): add one job per target here.
-  #   macOS arm64    macos-15          dmg + zip, signed, notarized, stapled
-  #   macOS x64      macos-15-intel    dmg + zip, signed, notarized, stapled
-  #   Windows x64    windows-latest    NSIS setup exe + portable zip, signed with AzureSignTool
-  #   Windows arm64  windows-11-arm    NSIS setup exe + portable zip, signed with AzureSignTool
-  # Each job uploads its assets to the draft release like build-linux-bins does. Then:
-  #   - add the job names to `needs` of write-latest-json and publish-release,
-  #   - add their entries to `platforms` in write-latest-json (electron-port.md, sections 7 and 8).
-  # ---------------------------------------------------------------------------------------------
+  # The Windows and macOS installers. Every target is built on its own native runner, so each
+  # gets the native modules of its architecture and nothing is passed between the jobs.
+  #   macos-15         Phoenix.Code_<version>_aarch64.dmg
+  #   macos-15-intel   Phoenix.Code_<version>_x64.dmg
+  #   windows-latest   Phoenix.Code_<version>_x64-setup.exe, _x64_windows_portable.zip
+  #   windows-11-arm   Phoenix.Code_<version>_arm64-setup.exe, _arm64_windows_portable.zip
+  # `_ci-releaseElectronInstaller` signs them (macOS: also notarizes) and fails if a signature is
+  # not valid. See electron-port.md, section 5.6.
+  build-installers:
+    needs: [ create-release ]
+    permissions:
+      contents: write
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ macos-15, macos-15-intel, windows-latest, windows-11-arm ]
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: setup node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: install AzureSignTool (windows only)
+        if: runner.os == 'Windows'
+        run: dotnet tool install --global AzureSignTool
+
+      - name: install frontend dependencies
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRO_REPO_URL: ${{ secrets.PRO_REPO_URL }}
+          PRO_REPO_ACCESS_TOKEN: ${{ secrets.PRO_REPO_ACCESS_TOKEN }}
+          RELEASE_STAGE: ${{ inputs.stage }}
+        run: |
+          npm ci
+          npm run "_ci-release:${RELEASE_STAGE}"
+
+      - name: build the signed installer
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          AZURE_KEY_VAULT_URI: ${{ secrets.AZURE_KEY_VAULT_URI }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_CERT_NAME: ${{ secrets.AZURE_CERT_NAME }}
+        run: |
+          npm run _ci-releaseElectronInstaller
+          ls -alh ./src-electron/dist/
+
+      - name: Upload Release Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ./src-electron/dist/*-setup.exe
+            ./src-electron/dist/*_windows_portable.zip
+            ./src-electron/dist/*.dmg
+          fail_on_unmatched_files: false
+          tag_name: ${{ needs.create-release.outputs.tag }}
+          draft: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   # tauri-action used to upload a latest.json that updateNotification.js turns into the update
   # notification. Electron releases write their own, in the same shape. `isElectron` sends it to
-  # docs/electron/ in place of docs/tauri/. updateNotification.js adds the linux entry itself.
+  # docs/electron/ in place of docs/tauri/. `platforms` is empty here: updateNotification.js
+  # fills it from the assets of the release when the release is published (the AppImage, and the
+  # Windows and macOS installers).
   write-latest-json:
-    needs: [ create-release, build-linux-bins ]
+    needs: [ create-release, build-linux-bins, build-installers ]
     permissions:
       contents: write
     runs-on: ubuntu-22.04
@@ -203,7 +263,7 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-22.04
-    needs: [ create-release, build-linux-bins, write-latest-json ]
+    needs: [ create-release, build-linux-bins, build-installers, write-latest-json ]
 
     steps:
       - name: publish release
