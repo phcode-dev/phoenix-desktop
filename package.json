@@ -48,6 +48,6 @@
     "phoenixRepo": {
         "gitClonrUrl": "https://github.com/phcode-dev/phoenix.git",
         "branch": "tauri",
-        "commit": "43401aa87d95d2ed1fc72f4ccab679379e0c2177"
+        "commit": "dacbb6fad56a1012e2741e11c3418353c3a1adc3"
     }
 }
