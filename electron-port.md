@@ -465,8 +465,16 @@ Local builds of the installers work (unsigned). What is left, in order:
 - [x] 6. Signing in the `_ci` release scripts: `npm run _ci-releaseElectronInstaller`
       (`src-build/ciReleaseElectronInstaller.js`), after `npm run _ci-release:<stage>`. It uses
       the secrets of the Tauri builds. Tested on a temporary branch on 2026-12-27, see 5.6.
-- [ ] 7. Windows and macOS jobs in `electron-build.yml`: build, sign, upload, and fill
-      `platforms` in `latest.json`.
+- [x] 7. Windows and macOS jobs in `electron-build.yml`: the `build-installers` job builds,
+      signs and uploads on four native runners in parallel. `updateNotification.js` fills
+      `platforms` (`windows-x64`, `windows-arm64`, `darwin-x64`, `darwin-arm64`, each with the
+      `url` of the installer) from the assets when the release is published, and adds
+      `windows_arm64` to `install.json`. Run once on a temporary branch on 2026-12-28 (dev
+      stage, draft release, since deleted): all jobs passed, the draft had the AppImage, two
+      setup exe, two portable zip, two DMG and `latest.json`. The run took 41 minutes; the
+      Intel Mac job is the slowest, its DMG step alone took 20 minutes. Not run yet: the
+      update notification for a published Electron release (it needs a real release), the
+      entries for the bridge (9) and what the updater needs beyond the `url` (8).
 - [ ] 8. Auto update in the Electron app for Windows and macOS. An all users install only
       prompts users who can get administrator rights.
 - [ ] 9. Bridge release on the Tauri line: reads both update JSONs and hands over to the
