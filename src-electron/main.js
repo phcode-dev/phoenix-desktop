@@ -15,7 +15,9 @@ process.stderr.write = (chunk, encoding, callback) => {
 
 const { registerAppIpcHandlers, terminateAllProcesses, filterCliArgs, handleMacOpenFile } = require('./main-app-ipc');
 const { registerFsIpcHandlers, getAppDataDir } = require('./main-fs-ipc');
-const { registerCredIpcHandlers, portTauriCredentials, hasPendingKeychainCalls } = require('./main-cred-ipc');
+const {
+    registerCredIpcHandlers, portTauriCredentials, hasPendingKeychainCalls, waitForPendingKeychainCalls
+} = require('./main-cred-ipc');
 const { registerWindowIpcHandlers, registerWindow, setOnAllWindowsClosed } = require('./main-window-ipc');
 const { assertTrusted } = require('./ipc-security');
 const { getWindowOptions, trackWindowState, DEFAULTS } = require('./window-state');
@@ -256,6 +258,9 @@ async function createWindow() {
 let isShuttingDown = false;
 let pendingExitCode = 0;
 let isForcingExit = false;
+// At quit, a keychain call that is out gets this long, counted from when it was started, to return. A normal
+// call takes milliseconds, so one that is older is held by a keychain prompt and the exit is forced.
+const KEYCHAIN_CALL_MAX_WAIT_MS = 10000;
 
 /**
  * Ends the app while a keychain call has not returned.
@@ -302,7 +307,7 @@ async function gracefulShutdown(exitCode = 0) {
     console.log('Initiating graceful shutdown...');
     try {
         await terminateAllProcesses();
-        if (hasPendingKeychainCalls()) {
+        if (!(await waitForPendingKeychainCalls(KEYCHAIN_CALL_MAX_WAIT_MS))) {
             await exitWithPendingKeychainCall();
             return;
         }
@@ -541,12 +546,19 @@ app.on('window-all-closed', () => {
 
 // A quit that Electron runs by itself (Cmd+Q, the dock menu, a log out) ends the app once the windows are
 // closed, without coming through gracefulShutdown's exit. It must not reach the normal exit either while a
-// keychain call is out.
+// keychain call is out: hold the quit, give the call its time to return, then exit or force the exit.
 app.on('will-quit', (event) => {
-    if (hasPendingKeychainCalls()) {
-        event.preventDefault();
-        exitWithPendingKeychainCall();
+    if (!hasPendingKeychainCalls()) {
+        return;
     }
+    event.preventDefault();
+    waitForPendingKeychainCalls(KEYCHAIN_CALL_MAX_WAIT_MS).then((allReturned) => {
+        if (allReturned) {
+            app.exit(pendingExitCode);
+        } else {
+            exitWithPendingKeychainCall();
+        }
+    });
 });
 
 // macOS: When dock icon is clicked and no windows are open, create a new window.
