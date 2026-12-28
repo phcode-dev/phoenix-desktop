@@ -451,6 +451,56 @@ keeps working for both the bridge and the Electron releases.
 Web view storage (localStorage, IndexedDB) is not shared between WebView2 / WKWebView and
 Electron. Check that nothing the user would miss lives only there.
 
+### Test of the whole chain (2026-12-28)
+
+Released 5.5.13 → bridge 5.5.14 → Electron 26.0.0 → Electron 26.0.2, on Windows x64 and macOS
+arm64 (14.6.1). All three later builds are signed CI builds from temporary branches (draft
+releases, deleted after). The apps were pointed at mock update JSONs on localhost with the
+admin override file (`app_update_url`, `app_update_url_electron`). Every update was started
+with Help > Check for Updates and "Update On Exit".
+
+| Step | Windows x64 | macOS arm64 |
+| --- | --- | --- |
+| 5.5.13 → bridge 5.5.14 (unchanged Tauri flow) | offered "5.5.14", installer started with `/P` 4 s after the quit, done in about 80 s, exe signature valid | app replaced 10 s after the quit command, `codesign --verify` passes, notarized |
+| Bridge 5.5.14 → Electron 26.0.0 | read both JSONs, offered 26.0.0, installer started with `--updated /currentuser` 9 s after the quit, done at 155 s. Electron in `Programs\Phoenix Code`, uninstall entry "Phoenix Code 26.0.0", both shortcuts point to it, signature valid, not restarted | archive downloaded, at quit unpacked, signature checked and swapped in 8 s. Electron at the path of the Tauri app, `codesign` passes, notarized, staple validates, 49 symbolic links kept |
+| Electron 26.0.0 → Electron 26.0.2 | offered 26.0.2, the stale installer of the bridge removed by the download, installer started 15 s after the quit, done at 171 s, signature valid | installed, `codesign` passes, notarized, stapled, 49 symbolic links. The login carried over from the Tauri app |
+| Electron 26.0.2 checks again | "up to date", installer folder deleted, quits with no process left | "up to date", installer folder deleted |
+
+This is the first run of a signed bridge to a signed Electron archive end to end on macOS.
+
+Notes from the test:
+
+- Windows, 5.5.13 → 5.5.14: the Tauri installer stopped at its "Installer Language" dialog.
+  5.5.13 was installed with `/S` for the test, so no language was saved in the registry. This
+  is how Tauri updates behave today after a silent install; a normal install saves the language.
+- Windows: the old Tauri folder `%LOCALAPPDATA%\Phoenix Code` is removed only when it is empty
+  after the uninstall. Files that the user put there stay.
+- The test Electron builds pin phoenix `main`, so the app reported app version 26.0.0 with
+  phoenix 26.0.1. A test artefact, not a defect.
+- The Electron app reads only `app_update_url`. The bridge reads both urls.
+- CI: the macOS arm64 job of one build failed in `codesign` with "The timestamp service is not
+  available". A rerun passed. The signed build step in `electron-build.yml` now tries three
+  times.
+- **macOS: the Electron app did not exit after the 26.0.0 → 26.0.2 update.** The update itself
+  was installed, the window closed, but the main process and two helpers stayed, with the icon
+  in the Dock. Cause: a keychain read that had not returned. macOS holds a read for as long as
+  its permission prompt is on screen, and it asks when the entry was saved by an app with
+  another signature (on the test Mac: `phcode_electron_*` entries saved by unsigned local
+  builds, read by the signed app). The read sits in a worker thread of Node, and Node waits for
+  that thread at exit: `app.exit()` and `process.exit()` never return, only a kill ends the
+  process. The entries of the signed Tauri app are read by the signed Electron app without a
+  prompt, so a user who only ever ran released builds should not see this.
+  Fix in the shell (`main.js`, `main-cred-ipc.js`): keychain calls are counted, and when one is
+  still out at quit the app stops its processes, closes the windows, writes the web storage to
+  disk and kills itself. Tested on the Mac with a patched copy of the local build: with the
+  prompt waiting the app is gone 1 s after the quit command and after `app.quit()`, before the
+  fix it stayed in both cases; with no keychain call out the normal exit runs as before.
+- Windows quits cleanly in every step.
+
+Not tested: Intel Mac, Windows ARM64, an all users install on Windows, an update while several
+windows are open, `app_update_disabled`, and the automatic check at start in the Electron app
+(the manual check was used).
+
 ## 8. Update for Electron on Windows and macOS
 
 Our own flow, no `electron-updater` (see 4). The update JSON is the single source: it gates the
@@ -591,7 +641,10 @@ Local builds of the installers work (unsigned). What is left, in order:
       Electron installer. Code in phcode-dev/phoenix#3345 (against `tauri`), tested in a Tauri
       test build on macOS arm64 and Windows x64 (section 7). Left: merge it, then the release
       from `prodTauri`.
-- [ ] 10. Test the whole chain with the admin override file and mock JSONs on localhost.
+- [x] 10. Test the whole chain with the admin override file and mock JSONs on localhost:
+      5.5.13 → bridge 5.5.14 → Electron 26.0.0 → 26.0.2 with signed builds, passes on Windows
+      x64 and macOS arm64 (section 7, "Test of the whole chain"). Found and fixed on the way: the
+      macOS app did not exit while a keychain prompt was waiting.
 
 Open questions:
 
