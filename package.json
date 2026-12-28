@@ -1,7 +1,7 @@
 {
     "name": "phoenix-code-ide",
     "private": true,
-    "version": "5.6.0",
+    "version": "26.0.0",
     "type": "module",
     "scripts": {
         "tauri": "tauri",
@@ -48,6 +48,6 @@
     "phoenixRepo": {
         "gitClonrUrl": "https://github.com/phcode-dev/phoenix.git",
         "branch": "electron",
-        "commit": "1c06392cedd926be97ec6dc1888628391fa0b790"
+        "commit": "b3ad1b02c1fe7a83b8b4cd3fd8d21a1f22235dfc"
     }
 }
