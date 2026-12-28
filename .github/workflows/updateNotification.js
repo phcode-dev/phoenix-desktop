@@ -103,6 +103,8 @@ const WINDOWS_X64_NAME_SUFFIX = "_x64-setup.exe";
 const MAC_INTEL_NAME_SUFFIX = "_x64.dmg";
 // "Phoenix.Code.Experimental.Build_3.4.2_aarch64.dmg"
 const MAC_M1_NAME_SUFFIX = "_aarch64.dmg";
+// "Phoenix.Code.Experimental.Build_26.0.0_arm64-setup.exe", Electron releases only
+const WINDOWS_ARM64_NAME_SUFFIX = "_arm64-setup.exe";
 // "phoenix-code-experimental-build_3.4.2.AppImage"
 const LINUX_APPIMAGE_NAME_SUFFIX = ".AppImage";
 // "phoenix-code-experimental-build_3.4.2.AppImage.sig"
@@ -117,6 +119,37 @@ function _getDownloadURLByNameSuffix(releaseAssets, suffix) {
         }
     }
     throw new Error(`Could not locate ${LATEST_JSON_GITHUB_RELEASE} file in github releases.`);
+}
+
+// The installers of an Electron release for Windows and macOS, by the platform key that the
+// Electron app looks up (`<windows|darwin>-<process.arch>`). The Tauri keys (`windows-x86_64`,
+// `darwin-x86_64`, `darwin-aarch64`) are not used here, so the two never clash.
+const ELECTRON_INSTALLER_SUFFIX_FOR_PLATFORM = {
+    "windows-x64": WINDOWS_X64_NAME_SUFFIX,
+    "windows-arm64": WINDOWS_ARM64_NAME_SUFFIX,
+    "darwin-x64": MAC_INTEL_NAME_SUFFIX,
+    "darwin-arm64": MAC_M1_NAME_SUFFIX
+};
+
+/**
+ * Adds the Windows and macOS installers of an Electron release to `platforms` of its latest.json.
+ * An installer that the release does not have gets no entry. There is no `signature`: these
+ * installers carry the code signature of the publisher, which the updater has to check.
+ * @param {Object} latestJSON
+ * @param {Array<{name: string, browser_download_url: string}>} releaseAssets
+ */
+export function addElectronInstallerPlatforms(latestJSON, releaseAssets) {
+    for(const platform of Object.keys(ELECTRON_INSTALLER_SUFFIX_FOR_PLATFORM)) {
+        const suffix = ELECTRON_INSTALLER_SUFFIX_FOR_PLATFORM[platform];
+        const asset = releaseAssets.find(releaseAsset => releaseAsset.name.endsWith(suffix));
+        if(!asset){
+            console.warn(`No ${suffix} asset in the release, skipping the ${platform} platform`);
+            continue;
+        }
+        latestJSON.platforms[platform] = {
+            "url": asset.browser_download_url
+        };
+    }
 }
 
 function getCurrentVersion(latestJsonPath) {
@@ -215,6 +248,10 @@ export default async function printStuff({github, context, githubWorkspaceRoot})
         console.warn("Linux AppImage not found in release assets, skipping linux-x86_64 platform");
     }
 
+    if(isElectron){
+        addElectronInstallerPlatforms(latestJSON, releaseAssets);
+    }
+
     const latestJsonPath = `${githubWorkspaceRoot}/docs/${updateJSONPath}`;
     fs.mkdirSync(path.dirname(latestJsonPath), {recursive: true});
     const currentVersion = getCurrentVersion(latestJsonPath);
@@ -268,6 +305,10 @@ export default async function printStuff({github, context, githubWorkspaceRoot})
         }
         if (isElectron) {
             installJSON.isElectron = true;
+            if (_hasAssetWithSuffix(releaseAssets, WINDOWS_ARM64_NAME_SUFFIX)) {
+                installJSON["phcode.io.DownloadURL"]["windows_arm64"] =
+                    _getDownloadURLByNameSuffix(releaseAssets, WINDOWS_ARM64_NAME_SUFFIX);
+            }
         }
         installJSON = JSON.stringify(installJSON, null, 4);
         console.log("writing install.json to path: ", installJsonPath, " contents: ",  installJSON)
