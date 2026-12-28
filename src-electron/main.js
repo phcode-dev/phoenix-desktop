@@ -555,9 +555,12 @@ app.on('will-quit', (event) => {
     waitForPendingKeychainCalls(KEYCHAIN_CALL_MAX_WAIT_MS).then((allReturned) => {
         if (allReturned) {
             app.exit(pendingExitCode);
-        } else {
-            exitWithPendingKeychainCall();
+            return;
         }
+        return exitWithPendingKeychainCall();
+    }).catch((err) => {
+        console.error('Error while waiting for keychain calls at quit:', err);
+        app.exit(pendingExitCode || 1);
     });
 });
 
