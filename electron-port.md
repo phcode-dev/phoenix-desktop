@@ -341,25 +341,36 @@ owner has accepted this two step update.
 The two lines publish to two folders (12): Tauri releases write `docs/tauri/`, Electron
 releases write `docs/electron/`. Nothing is hard coded to switch over. The bridge reads both.
 
-1. **Bridge release**, built from the `tauri` line and `prodTauri` (for example 5.5.14):
-   - `tauri.conf.json` shell scope and `appUpdater/main.js`: copy with `cp -R`.
-   - `launch-windows-installer.js`: run the installer with `/S /currentuser`.
-   - The update check fetches both JSON files, the `tauri/` one and the `electron/` one with the
-     same file name, and uses the one with the higher `version`. The Electron file is ignored
-     when it cannot be fetched (it does not exist at first), when it does not parse, or when
-     it has no entry for this platform. On equal versions the Tauri file wins.
-   - Put the same rule in `update-electron.js`, because the bridge release also builds the
-     Linux AppImage. That AppImage is then the bridge for Linux.
+1. **Bridge release**, built from the `tauri` line and `prodTauri` (for example 5.5.14). All of
+   it is in `phoenix` (branch `tauri`), nothing changes in `src-tauri`:
+   - `appUpdater/main.js`: the update check fetches both JSON files, the `tauri/` one and the
+     `electron/` one with the same file name (or `app_update_url_electron` from the override
+     file), and uses the one with the higher `version`. The Electron file is ignored when it
+     cannot be fetched (it does not exist at first), when it does not parse, or when it has no
+     entry for this platform. On equal versions the Tauri file wins.
+   - From the Electron file it reads the **Electron keys** (`windows-x64`, `darwin-x64`,
+     `darwin-arm64`), mapped from the Tauri key of the running app. So Electron releases need
+     no extra assets and no Tauri key names for the bridge. The x64 Tauri app on Windows on ARM
+     moves to the x64 Electron app.
+   - `download-file.js` saves the Electron download with the name prefix `electron-`. That
+     prefix is how the install step at quit, in any window, knows what it has. A bare setup exe
+     (not zipped) is put where the unzipped Tauri installer would be.
+   - Windows, `launch-windows-installer.js`: the Electron installer is started with
+     `--updated /currentuser` (the update mode of 8: only the progress page) in place of `/P`.
+     The installer removes the Tauri install.
+   - macOS: `electron-install-mac-update.js` (the script of 8, run with the `phnode` sidecar)
+     unpacks the archive and swaps the apps. The Tauri steps (`rm -r`, `cp -r` from the shell
+     scope) are not used for it, as `cp -r` breaks the symbolic links of an Electron app.
+   - Both check that the download has a valid code signature (8).
+   - `update-electron.js` has the same two file rule, because the bridge release also builds
+     the Linux AppImage. That AppImage is then the bridge for Linux.
    - Everything else as today. A later Tauri fix release works the same way and needs no
      special care.
 2. **`docs/tauri/`** gets the bridge release through the normal flow and is then left alone.
    It is the tombstone: every older install, on all three platforms, updates to the bridge.
-3. **`docs/electron/`**, written by every Electron release, has for each stage:
-   - the Tauri key names (`windows-x86_64`, `darwin-x86_64`, `darwin-aarch64`), for the bridge,
-     in the formats its code expects: a zip with only the Electron setup exe for Windows, and a
-     `.app.tar.gz` of the Electron app for macOS (made with `tar`, which keeps symlinks);
-   - the Electron keys (`windows-x64`, `windows-arm64`, `darwin-x64`, `darwin-arm64`) for 8;
-   - `linux-x86_64` as today.
+3. **`docs/electron/`**, written by every Electron release, has for each stage the Electron
+   keys (`windows-x64`, `windows-arm64`, `darwin-x64`, `darwin-arm64`), used by both the bridge
+   and the Electron app, and `linux-x86_64` as today.
 
 An old install then updates to the bridge release, and the bridge release updates to Electron
 once an Electron release with a higher version is published in `docs/electron/`. Both steps are
@@ -392,6 +403,47 @@ production channel only:
   so restart and use Help > Check for Updates.
 - On a real Mac, check that the first Electron start reads the Tauri keychain entries without
   a prompt and that `codesign --verify --deep --strict` passes on the installed app.
+
+### Test of the bridge (2026-12-28)
+
+The bridge code is phcode-dev/phoenix#3345 (branch `tauri-electron-bridge`, off `tauri`,
+5.5.14). It was built into a Tauri test app (dev stage, "Phoenix Code Experimental Build" 5.5.14) on macOS arm64
+and Windows x64 and run against mock `tauri/update.json` (5.5.14) and `electron/update.json`
+files on localhost. Test only changes in those builds, not in the branch: the update url, no
+24 h throttle, a trace file, and on macOS a quit trigger and other keychain entry names.
+
+| Step | macOS arm64 | Windows x64 |
+| --- | --- | --- |
+| Check at start reads both files and picks the Electron one | yes, 26.0.0 over 5.5.14 | yes |
+| Silent download, saved with the `electron-` prefix | `.app.tar.gz`, 316 MB, within seconds of the start | setup exe in `installer/extracted/`, 269 MB, within seconds of the start |
+| Install at quit | app replaced 6 s after the quit command, no process left | installer started with `--updated /currentuser` as the app exited, only the "Installing" page, closed by itself after 159 s |
+| Result | Electron 26.0.0 at the path of the Tauri app, 49 symbolic links kept, `codesign --verify --deep --strict` passes, the app starts | Tauri install and its uninstall entry gone, Electron 26.0.0 in `Programs\`, both shortcuts point to it, app not restarted |
+| Download without a valid signature | refused by the check (run on the script, with the signed released app as the running app): ad hoc build and tampered app refused, signed app accepted | unsigned installer refused (launcher exit 2), not started, the app stays open with the update failed dialog |
+
+Notes from the test:
+
+- Windows used the signed installer of a CI run of the `electron-app-update` branch (temporary
+  branch, draft release, deleted after). A signed installer from before the update mode (8)
+  stops at the language dialog when started with `--updated`: **the first Electron release that
+  the bridge points at must have the update mode.**
+- macOS used the local unsigned Electron build. An unsigned Tauri build skips the signature
+  check, as in 8. A signed bridge to a signed Electron archive was not run end to end; the
+  archive of the CI run passes the check on its own (table in 8).
+- The stage of the Electron download decides what is installed. The mock handed the dev stage
+  Tauri app a prod stage archive on macOS, and the app at that path became "Phoenix Code"
+  inside the old bundle name. In production both are the prod stage.
+- On Windows the downloaded installer stays in `<app data>\installer\` after the handover. The
+  Electron app deletes that folder when its own update check finds it up to date (8).
+- On macOS a quit that does not go through the app's quit command (an Apple event quit, for
+  example from the Dock or at log out) skips the install, as it does for Tauri updates today.
+  The download stays, and the next normal quit installs it.
+- An unsigned Tauri build cannot be tested on a Mac that has the signed app's keychain
+  entries: macOS asks for permission to read them and the start hangs on that prompt. The test
+  build used other entry names.
+
+Not tested: Intel Mac, the Linux two file rule in `update-electron.js`, the manual
+Help > Check for Updates dialog in the bridge, an update while several windows are open, and
+the released 5.5.13 updating to the bridge (that is the unchanged Tauri flow; part of 10).
 
 Linux: find out where the online installer script takes the AppImage from, and make sure it
 keeps working for both the bridge and the Electron releases.
@@ -435,13 +487,16 @@ phnode):
      once the app has exited. (Deleting the old app while it still runs leaves its main process
      hanging: seen in the test.) If the new app cannot be put in place, the old one is put back.
 
-**Signature check** (`electron-update-common.js`). The update must be signed by the publisher
-of the running app, or it is not installed and the download is deleted:
+**Signature check** (`electron-update-common.js`). The update must have a valid code
+signature, or it is not installed and the download is deleted. Owner decision (2026-12-28): the
+publisher is **not** compared with that of the running app, so that a new certificate or name
+on our side can never block updates. The update url, from our update JSON over https, is what
+says whose file it is.
 
-- Windows: `Get-AuthenticodeSignature` must be `Valid` and the certificate name must equal that
-  of the running exe. Checked after the download and again before the installer is started.
-- macOS: `codesign --verify --deep --strict` on the unpacked app, and the same
-  `TeamIdentifier` as the running app.
+- Windows: `Get-AuthenticodeSignature` must be `Valid` (signed with a certificate that Windows
+  trusts, file not changed). Checked after the download and again before the installer starts.
+- macOS: `codesign --verify --deep --strict` on the unpacked app, and it must have a
+  `TeamIdentifier` (a Developer ID signature, not an ad hoc one).
 - A running app that is not signed (a local build) skips the check, so local builds can be
   tested. The JSON `signature` field is not used.
 
@@ -469,11 +524,12 @@ names 26.0.1:
 | Case | Result |
 |---|---|
 | macOS arm64: check, dialog, download, quit | App replaced in about 5 s, no process left, download and old app deleted, updated app starts |
-| macOS signature check, with a copy of a signed app as the running app | Same signed app accepted. Ad hoc signed app and a signed app with one changed file rejected (exit 2), download deleted, installed app untouched |
+| macOS signature check, with a copy of a signed app as the running app | Signed app accepted. Ad hoc signed app and a signed app with one changed file rejected (exit 2), download deleted, installed app untouched |
 | macOS app at a disk image path | Not offered the update (download page) |
 | Windows x64 per user install: check, dialog, download, quit | Installer starts as the app exits, shows only the "Installing" page, closes by itself after about 155 s, app not started again, a deleted file of the install is back |
-| Windows signature check, with a signed exe as the running app | Same publisher accepted. Unsigned, tampered (one byte) and other publisher rejected |
+| Windows signature check, with a signed exe as the running app | Signed installer accepted. Unsigned and tampered (one byte) rejected |
 | Windows portable copy | Dialog has "Get it now!" (download page), no installer at quit |
+| macOS archive made in CI (2026-12-28, signed run of this branch, Apple Silicon) | `_aarch64.app.tar.gz` is a release asset next to the DMG. Unpacked with `tar`: 49 symbolic links, `codesign --verify --deep --strict` passes, Gatekeeper "Notarized Developer ID", the staple validates, and the signature check accepts it |
 
 Not tested: a Windows all users install (the UAC prompt needs a person), the "ask your
 administrator" path with a standard user, `app_update_disabled`, the auto update flow at app
@@ -532,7 +588,9 @@ Local builds of the installers work (unsigned). What is left, in order:
       all users install only prompts users who can get administrator rights. Tested with local
       builds on macOS arm64 and Windows x64; the cases not tested are listed in section 8.
 - [ ] 9. Bridge release on the Tauri line: reads both update JSONs and hands over to the
-      Electron installer.
+      Electron installer. Code in phcode-dev/phoenix#3345 (against `tauri`), tested in a Tauri
+      test build on macOS arm64 and Windows x64 (section 7). Left: merge it, then the release
+      from `prodTauri`.
 - [ ] 10. Test the whole chain with the admin override file and mock JSONs on localhost.
 
 Open questions:
