@@ -9,18 +9,21 @@ const windowTrustMap = new Map(); // webContentsId -> { key, iv }
 
 // Keytar for system keychain (libsecret on Linux, Keychain on macOS, Credential Vault on Windows)
 let keytar = null;
-// Keychain calls that have not returned yet. macOS holds a call for as long as its keychain permission
-// prompt is on screen, and the app cannot exit the normal way while one is out: see
+// Keychain calls that have not returned yet, with the time each was started. A call returns within
+// milliseconds, except on macOS while its keychain permission prompt is on screen: the call is held for as
+// long as the prompt is, and the app cannot exit the normal way while one is out. See
 // exitWithPendingKeychainCall in main.js.
-let pendingKeychainCalls = 0;
+const pendingKeychainCalls = new Map(); // call id -> start time in ms
+let nextKeychainCallId = 0;
 
 function trackKeychainCalls(keytarModule) {
     const tracked = {};
     for (const name of ['getPassword', 'setPassword', 'deletePassword']) {
         tracked[name] = (...args) => {
-            pendingKeychainCalls++;
+            const callId = nextKeychainCallId++;
+            pendingKeychainCalls.set(callId, Date.now());
             return keytarModule[name](...args).finally(() => {
-                pendingKeychainCalls--;
+                pendingKeychainCalls.delete(callId);
             });
         };
     }
@@ -28,7 +31,27 @@ function trackKeychainCalls(keytarModule) {
 }
 
 function hasPendingKeychainCalls() {
-    return pendingKeychainCalls > 0;
+    return pendingKeychainCalls.size > 0;
+}
+
+/**
+ * Waits for the keychain calls that are out to return, each for at most maxAgeMs counted from when it was
+ * started. A call that is older than that is taken to be held by a keychain prompt, so a quit that comes
+ * while a prompt has been waiting for long does not wait at all.
+ *
+ * @param {number} maxAgeMs - how long a call may be out before it counts as held
+ * @return {Promise<boolean>} true once every call has returned, false as soon as one is out for too long.
+ */
+async function waitForPendingKeychainCalls(maxAgeMs) {
+    const POLL_INTERVAL_MS = 50;
+    while (pendingKeychainCalls.size > 0) {
+        const oldestStart = Math.min(...pendingKeychainCalls.values());
+        if (Date.now() - oldestStart >= maxAgeMs) {
+            return false;
+        }
+        await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL_MS));
+    }
+    return true;
 }
 
 try {
@@ -189,5 +212,5 @@ function clearTrustOnNavigation(webContentsId, windowLabel) {
 
 module.exports = {
     portTauriCredentials, registerCredIpcHandlers, cleanupWindowTrust, clearTrustOnNavigation,
-    hasPendingKeychainCalls
+    hasPendingKeychainCalls, waitForPendingKeychainCalls
 };
