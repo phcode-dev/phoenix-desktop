@@ -134,8 +134,8 @@ entries once. It relies on the same designated requirement to read them without 
   - macOS: the url is a `.app.tar.gz` with exactly one `.app`. At quit it runs `tar -xzf`,
     `rm -r <current .app>` and `cp -r <new .app> <current .app>`. The commands are fixed in the
     shell scope of `src-tauri/tauri.conf.json`.
-- `update-electron.js` is the Electron updater. Linux only: it runs the online installer script
-  at quit. On other platforms it logs "not yet implemented" and returns.
+- `update-electron.js` is the Electron updater, for all three platforms. Linux runs the online
+  installer script at quit. Windows and macOS: see 8.
 - In Electron, `Phoenix.app.getPlatformArch()` returns `x64` / `arm64`, so the Electron keys
   are `windows-x64`, `windows-arm64`, `darwin-x64`, `darwin-arm64`. They do not clash with the
   Tauri keys, so one JSON file can serve both.
@@ -153,7 +153,10 @@ entries once. It relies on the same designated requirement to read them without 
   It reads `latest.yml` / `latest-mac.yml`, checks sha512 and the Windows publisher, and can
   download only changed blocks.
 
-**Use `electron-updater` for Windows and macOS.** Keep the Linux flow as it is. Details in 8.
+**Decision (owner, 2026-12-28): do not use `electron-updater`. Use our own flow on Windows and
+macOS too**: download the installer, check its signature, install at quit, as the Tauri app
+did. One update JSON and one set of dialogs for all platforms, no yml files and no second feed.
+Keep the Linux flow as it is. Details in 8.
 
 ## 5. Build and signing
 
@@ -398,36 +401,86 @@ Electron. Check that nothing the user would miss lives only there.
 
 ## 8. Update for Electron on Windows and macOS
 
-Keep the update JSON as the single source: it gates the rollout (PR, then merge to
-`update-notifications`), carries the release notes and honours the admin override
-`app_update_url`. `update-electron.js` keeps its check, dialogs, "update on exit" and
-"What's New" logic for all platforms.
+Our own flow, no `electron-updater` (see 4). The update JSON is the single source: it gates the
+rollout (PR, then merge to `update-notifications`), carries the release notes and honours the
+admin override `app_update_url`. `update-electron.js` in `phoenix` has the check, the dialogs,
+"update on exit" and "What's New" for all platforms. The shell only gives primitives
+(`spawnProcess`, paths, `set-update-scheduled`), nothing in `src-electron` changed for this.
 
-- Add `electron-updater` to `src-electron`. In the main process expose IPC for: set feed,
-  check, download, progress and result events, and install on quit. Keep the
-  `set-update-scheduled` state for multiple windows.
-- Each Electron platform entry in the JSON carries the feed folder, for example
-  `"feed": "https://github.com/phcode-dev/phoenix-desktop/releases/download/prod-app-v5.6.0/"`.
-  The main process calls `setFeedURL({provider: 'generic', url: feed})`. The release holds the
-  yml files and blockmaps as assets, so no other hosting is needed.
-- Each build job makes its own `latest.yml` or `latest-mac.yml`, and they would overwrite each
-  other in the release. Rename them per architecture (`x64.yml`, `arm64.yml`, `x64-mac.yml`,
-  `arm64-mac.yml`) and set `autoUpdater.channel` to `process.arch`. Read the provider code of
-  the installed `electron-updater` to confirm that the channel name maps to these file names.
-- `autoDownload` follows the existing `autoUpdate` preference. `autoInstallOnAppQuit = true`.
-  The app quits through `app.exit()` in `gracefulShutdown`, which does not emit `before-quit`
-  or `will-quit`. Check that the install on quit still runs on that path. If it does not, call
-  `autoUpdater.quitAndInstall(true, false)` from the quit path when an update is ready.
-- Windows all users install: the update asks for elevation at quit. Test that case.
-- `electron-builder` needs a `publish` entry to write the yml files. Use a `generic`
-  placeholder and always build with `--publish never`. Leave Linux at `publish: null`.
-- `updateNotification.js` keeps reading a `latest.json` asset. tauri-action no longer makes
-  one for Electron releases, so the Electron workflow writes and uploads its own, in the same
-  shape, with `"isElectron": true` and the keys in 7. See 12 for what the flag selects. Add
-  `windows_arm64` to `install.json`.
-- `update-electron.js`: remove the Linux only guard, and branch: Linux as now, Windows and
-  macOS through the IPC above. If the JSON has no entry for the platform, open the download
-  page as now.
+**What a release has to provide.** `platforms["<windows|darwin>-<x64|arm64>"].url` in the JSON:
+
+| Key | File | Made by |
+|---|---|---|
+| `windows-x64`, `windows-arm64` | `..._<arch>-setup.exe`, the installer itself | electron-builder |
+| `darwin-x64`, `darwin-arm64` | `..._<x64\|aarch64>.app.tar.gz` | `ciReleaseElectronInstaller.js`, with `tar` after the app is notarized and stapled |
+
+`electron-build.yml` uploads the `.app.tar.gz`, `updateNotification.js`
+(`addElectronInstallerPlatforms`) writes the four entries. The DMG stays the download page file.
+
+**Flow in the app** (`update-electron.js`, scripts in `phoenix/src-node/installer/`, run with
+phnode):
+
+1. Check: reads the JSON. If the version is higher, the dialog offers "Update On Exit" (or the
+   auto update preference starts step 2 without a dialog).
+2. Download while the user works: `electron-download-update.js` into
+   `<app data>/installer/`, progress in the status bar. A complete download is used again.
+3. At quit, when the last window closes:
+   - Windows: `electron-launch-windows-installer.js` starts the setup exe with
+     `--updated /currentuser` (or `/allusers`) and returns. The installer waits up to 15 s for
+     the app to exit, then installs. In this update mode (`installer.nsh`) it shows only the
+     progress page: no language, licence, install mode or finish page, and it does not start
+     the app again. An all users install asks for administrator rights (UAC) at this point.
+   - macOS: `electron-install-mac-update.js` unpacks the archive, moves the running app aside,
+     puts the new one in its place, and a detached shell deletes the old app and the download
+     once the app has exited. (Deleting the old app while it still runs leaves its main process
+     hanging: seen in the test.) If the new app cannot be put in place, the old one is put back.
+
+**Signature check** (`electron-update-common.js`). The update must be signed by the publisher
+of the running app, or it is not installed and the download is deleted:
+
+- Windows: `Get-AuthenticodeSignature` must be `Valid` and the certificate name must equal that
+  of the running exe. Checked after the download and again before the installer is started.
+- macOS: `codesign --verify --deep --strict` on the unpacked app, and the same
+  `TeamIdentifier` as the running app.
+- A running app that is not signed (a local build) skips the check, so local builds can be
+  tested. The JSON `signature` field is not used.
+
+**Who is offered the update** (`isUpgradableLocation`):
+
+- Windows per user install: yes.
+- Windows all users install (exe not under the user's home folder): only a user in the
+  Administrators group (`whoami /groups`, SID `S-1-5-32-544`). Other users get no prompt; "Check
+  for Updates" tells them to ask their administrator.
+- Windows portable copy (no `Uninstall <product>.exe` next to the exe): the dialog opens the
+  download page, no installer is run.
+- macOS: the app and its folder must be writable by the user, and the app must not run from a
+  disk image or from App Translocation. Else the download page.
+- Admin switch: `"app_update_disabled": true` in `phoenix_override_config.json` turns the check
+  and the prompts off on that machine.
+
+**Test notes.** A mock update server must send `Access-Control-Allow-Origin: *` (the page
+origin is `phtauri://localhost`; `python3 -m http.server` does not, and the check then fails
+with "Update Failed"). A packaged app accepts `--remote-debugging-port`, which is how the test
+build was driven.
+
+Tested 2026-12-28 with local (unsigned) builds of 26.0.0 and a mock JSON on localhost that
+names 26.0.1:
+
+| Case | Result |
+|---|---|
+| macOS arm64: check, dialog, download, quit | App replaced in about 5 s, no process left, download and old app deleted, updated app starts |
+| macOS signature check, with a copy of a signed app as the running app | Same signed app accepted. Ad hoc signed app and a signed app with one changed file rejected (exit 2), download deleted, installed app untouched |
+| macOS app at a disk image path | Not offered the update (download page) |
+| Windows x64 per user install: check, dialog, download, quit | Installer starts as the app exits, shows only the "Installing" page, closes by itself after about 155 s, app not started again, a deleted file of the install is back |
+| Windows signature check, with a signed exe as the running app | Same publisher accepted. Unsigned, tampered (one byte) and other publisher rejected |
+| Windows portable copy | Dialog has "Get it now!" (download page), no installer at quit |
+
+Not tested: a Windows all users install (the UAC prompt needs a person), the "ask your
+administrator" path with a standard user, `app_update_disabled`, the auto update flow at app
+start (only the manual check was run), Windows ARM64, Intel Mac, and an update between two
+signed builds of a real release. On Windows the setup exe stays in `<app data>/installer/`
+after the install; the next update check that finds nothing new deletes it (written after the
+test builds, not run).
 
 ## 9. Order of work
 
@@ -475,8 +528,9 @@ Local builds of the installers work (unsigned). What is left, in order:
       Intel Mac job is the slowest, its DMG step alone took 20 minutes. Not run yet: the
       update notification for a published Electron release (it needs a real release), the
       entries for the bridge (9) and what the updater needs beyond the `url` (8).
-- [ ] 8. Auto update in the Electron app for Windows and macOS. An all users install only
-      prompts users who can get administrator rights.
+- [x] 8. Auto update in the Electron app for Windows and macOS, our own flow (section 8). An
+      all users install only prompts users who can get administrator rights. Tested with local
+      builds on macOS arm64 and Windows x64; the cases not tested are listed in section 8.
 - [ ] 9. Bridge release on the Tauri line: reads both update JSONs and hands over to the
       Electron installer.
 - [ ] 10. Test the whole chain with the admin override file and mock JSONs on localhost.
