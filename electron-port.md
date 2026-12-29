@@ -653,22 +653,24 @@ Local builds of the installers work (unsigned). What is left, in order:
 
 Open questions:
 
-- Storage of the Tauri webview (audit of the phoenix `tauri` branch, 2026-12-28). It is not
+- Closed: storage of the Tauri webview (audit of the phoenix `tauri` branch, 2026-12-28). It is not
   carried over, Electron has its own browser profile. No user data is lost: on desktop PhStore
   is a file dump plus LMDB in the app data folder, preferences, extensions and projects are
   files, the login is in the keychain, and IndexedDB and the Cache API are only used in the
   browser build. What the desktop app keeps only in `localStorage`:
   - `PH_HEALTH_DISABLED`, the copy of the "send health data" preference that is read at boot.
-    A user who opted out starts the Electron app once with it unset: Bugsnag is set up and
-    metrics run until the preference is read at app ready (`HealthDataManager.js`).
+    A user who opted out starts the Electron app once with it unset. Metrics run until the
+    preference is read at app ready (`HealthDataManager.js`), and Bugsnag, which is decided
+    once at boot, stays on for that first session. The copy is written back at app ready, so
+    every later start is correct. Accepted as it is: one session per user, anonymous data.
   - `PH_EXTENSION_TAKEDOWN_LIST`, the cached list of extensions that must not load. Empty at
-    the first Electron start, so an installed extension on that list loads once.
+    the first Electron start. No fix needed: the live list is empty and has never been used,
+    and the app fetches the list at every start and reloads if an extension on it has already
+    loaded.
   - Caches and debug flags that are rebuilt or do not matter: boot variables, cache version
     keys, the extension registry version, the analytics id of the metrics window, the last git
     clone folder, node inspector and logging flags, dev overrides.
-  The opt out can be fixed in the Electron app alone, the preference is in a file. The takedown
-  list exists nowhere else: either the bridge also writes it to PhStore, or the Electron app
-  fetches it before it loads user extensions at its first start.
+  Nothing needs to be copied by the bridge and no code change is planned for either item.
 - Not tested yet in the Windows installer: the all users install, the pages of the interactive
   install, an install while the Tauri app runs.
 
