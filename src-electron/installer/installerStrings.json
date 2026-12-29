@@ -1,0 +1,274 @@
+{
+    "en_US": {
+        "closing": "Closing {product} if it is running...",
+        "checking": "Checking for an earlier install of {product}...",
+        "removing": "Removing the earlier {product} install in {folder}",
+        "installing": "Installing {product} {version}. This can take a few minutes...",
+        "registering": "Registering the file types of {product}...",
+        "finishing": "Finishing the install of {product}..."
+    },
+    "sq_AL": {
+        "closing": "Duke mbyllur {product} nëse është i hapur...",
+        "checking": "Duke kontrolluar për një instalim të mëparshëm të {product}...",
+        "removing": "Duke hequr instalimin e mëparshëm të {product} në {folder}",
+        "installing": "Duke instaluar {product} {version}. Kjo mund të zgjasë disa minuta...",
+        "registering": "Duke regjistruar llojet e skedarëve të {product}...",
+        "finishing": "Duke përfunduar instalimin e {product}..."
+    },
+    "ar_SA": {
+        "closing": "إغلاق {product} إذا كان قيد التشغيل...",
+        "checking": "البحث عن تثبيت سابق لـ {product}...",
+        "removing": "إزالة التثبيت السابق لـ {product} من {folder}",
+        "installing": "تثبيت {product} {version}. قد يستغرق ذلك بضع دقائق...",
+        "registering": "تسجيل أنواع الملفات الخاصة بـ {product}...",
+        "finishing": "إكمال تثبيت {product}..."
+    },
+    "hy_AM": {
+        "closing": "Փակվում է {product} հավելվածը, եթե այն գործարկված է...",
+        "checking": "Ստուգվում է {product} հավելվածի նախորդ տեղադրման առկայությունը...",
+        "removing": "Հեռացվում է {product} հավելվածի նախորդ տեղադրումը {folder} պանակից",
+        "installing": "Տեղադրվում է {product} {version} տարբերակը։ Սա կարող է տևել մի քանի րոպե...",
+        "registering": "Գրանցվում են {product} հավելվածի ֆայլերի տեսակները...",
+        "finishing": "Ավարտվում է {product} հավելվածի տեղադրումը..."
+    },
+    "eu_ES": {
+        "closing": "{product} ixten, exekutatzen ari bada...",
+        "checking": "{product} aplikazioaren aurreko instalaziorik dagoen egiaztatzen...",
+        "removing": "{folder} karpetako {product} aplikazioaren aurreko instalazioa kentzen",
+        "installing": "{product} {version} instalatzen. Minutu batzuk iraun dezake...",
+        "registering": "{product} aplikazioaren fitxategi motak erregistratzen...",
+        "finishing": "{product} aplikazioaren instalazioa amaitzen..."
+    },
+    "be_BY": {
+        "closing": "Закрыццё {product}, калі праграма запушчана...",
+        "checking": "Пошук папярэдняй усталёўкі {product}...",
+        "removing": "Выдаленне папярэдняй усталёўкі {product} з {folder}",
+        "installing": "Усталёўка {product} {version}. Гэта можа заняць некалькі хвілін...",
+        "registering": "Рэгістрацыя тыпаў файлаў {product}...",
+        "finishing": "Завяршэнне ўсталёўкі {product}..."
+    },
+    "cs_CZ": {
+        "closing": "Ukončování aplikace {product}, pokud je spuštěna...",
+        "checking": "Hledání předchozí instalace aplikace {product}...",
+        "removing": "Odebírání předchozí instalace aplikace {product} ze složky {folder}",
+        "installing": "Instalace aplikace {product} {version}. To může trvat několik minut...",
+        "registering": "Registrace typů souborů aplikace {product}...",
+        "finishing": "Dokončování instalace aplikace {product}..."
+    },
+    "da_DK": {
+        "closing": "Lukker {product}, hvis programmet kører...",
+        "checking": "Søger efter en tidligere installation af {product}...",
+        "removing": "Fjerner den tidligere installation af {product} i {folder}",
+        "installing": "Installerer {product} {version}. Dette kan tage et par minutter...",
+        "registering": "Registrerer filtyperne for {product}...",
+        "finishing": "Afslutter installationen af {product}..."
+    },
+    "nl_NL": {
+        "closing": "{product} afsluiten als het actief is...",
+        "checking": "Controleren op een eerdere installatie van {product}...",
+        "removing": "De eerdere installatie van {product} in {folder} verwijderen",
+        "installing": "{product} {version} installeren. Dit kan enkele minuten duren...",
+        "registering": "De bestandstypen van {product} registreren...",
+        "finishing": "De installatie van {product} afronden..."
+    },
+    "fi_FI": {
+        "closing": "Suljetaan {product}, jos se on käynnissä...",
+        "checking": "Etsitään sovelluksen {product} aiempaa asennusta...",
+        "removing": "Poistetaan sovelluksen {product} aiempi asennus kansiosta {folder}",
+        "installing": "Asennetaan {product} {version}. Tämä voi kestää muutaman minuutin...",
+        "registering": "Rekisteröidään sovelluksen {product} tiedostotyypit...",
+        "finishing": "Viimeistellään sovelluksen {product} asennusta..."
+    },
+    "fr_FR": {
+        "closing": "Fermeture de {product} si l’application est ouverte...",
+        "checking": "Recherche d’une installation antérieure de {product}...",
+        "removing": "Désinstallation de la version antérieure de {product} dans {folder}",
+        "installing": "Installation de {product} {version}. Cela peut prendre quelques minutes...",
+        "registering": "Enregistrement des types de fichiers de {product}...",
+        "finishing": "Finalisation de l’installation de {product}..."
+    },
+    "de_DE": {
+        "closing": "{product} wird geschlossen, falls es ausgeführt wird...",
+        "checking": "Es wird nach einer früheren Installation von {product} gesucht...",
+        "removing": "Die frühere Installation von {product} in {folder} wird entfernt",
+        "installing": "{product} {version} wird installiert. Dies kann einige Minuten dauern...",
+        "registering": "Die Dateitypen von {product} werden registriert...",
+        "finishing": "Die Installation von {product} wird abgeschlossen..."
+    },
+    "he_IL": {
+        "closing": "סגירת {product} אם היישום פועל...",
+        "checking": "בדיקה אם קיימת התקנה קודמת של {product}...",
+        "removing": "הסרת ההתקנה הקודמת של {product} בתיקייה {folder}",
+        "installing": "התקנת {product} {version}. התהליך עשוי להימשך כמה דקות...",
+        "registering": "רישום סוגי הקבצים של {product}...",
+        "finishing": "השלמת ההתקנה של {product}..."
+    },
+    "hu_HU": {
+        "closing": "{product} bezárása, ha fut...",
+        "checking": "{product} korábbi telepítésének keresése...",
+        "removing": "{product} korábbi telepítésének eltávolítása innen: {folder}",
+        "installing": "{product} {version} telepítése. Ez néhány percig is eltarthat...",
+        "registering": "{product} fájltípusainak regisztrálása...",
+        "finishing": "{product} telepítésének befejezése..."
+    },
+    "id_ID": {
+        "closing": "Menutup {product} jika sedang berjalan...",
+        "checking": "Memeriksa instalasi {product} sebelumnya...",
+        "removing": "Menghapus instalasi {product} sebelumnya di {folder}",
+        "installing": "Menginstal {product} {version}. Ini dapat memakan waktu beberapa menit...",
+        "registering": "Mendaftarkan jenis file {product}...",
+        "finishing": "Menyelesaikan instalasi {product}..."
+    },
+    "it_IT": {
+        "closing": "Chiusura di {product} se in esecuzione...",
+        "checking": "Ricerca di un'installazione precedente di {product}...",
+        "removing": "Rimozione dell'installazione precedente di {product} in {folder}",
+        "installing": "Installazione di {product} {version}. Potrebbero essere necessari alcuni minuti...",
+        "registering": "Registrazione dei tipi di file di {product}...",
+        "finishing": "Completamento dell'installazione di {product}..."
+    },
+    "ja_JP": {
+        "closing": "{product} が起動している場合は終了しています...",
+        "checking": "{product} の旧バージョンがインストールされているか確認しています...",
+        "removing": "{folder} にある {product} の旧バージョンをアンインストールしています",
+        "installing": "{product} {version} をインストールしています。数分かかることがあります...",
+        "registering": "{product} のファイルの種類を登録しています...",
+        "finishing": "{product} のインストールを完了しています..."
+    },
+    "ko_KR": {
+        "closing": "{product} 실행 중이면 종료하는 중...",
+        "checking": "{product} 이전 설치 확인 중...",
+        "removing": "{folder}에 설치된 이전 {product} 제거 중",
+        "installing": "{product} {version} 설치 중. 몇 분 정도 걸릴 수 있습니다...",
+        "registering": "{product} 파일 형식 등록 중...",
+        "finishing": "{product} 설치 마무리 중..."
+    },
+    "mn_MN": {
+        "closing": "{product} ажиллаж байвал хааж байна...",
+        "checking": "{product}-ийн өмнөх суулгацыг шалгаж байна...",
+        "removing": "{folder} доторх {product}-ийн өмнөх суулгацыг устгаж байна",
+        "installing": "{product} {version}-ийг суулгаж байна. Үүнд хэдэн минут зарцуулж болно...",
+        "registering": "{product}-ийн файлын төрлүүдийг бүртгэж байна...",
+        "finishing": "{product}-ийн суулгалтыг дуусгаж байна..."
+    },
+    "nb_NO": {
+        "closing": "Lukker {product} hvis programmet kjører...",
+        "checking": "Ser etter en tidligere installasjon av {product}...",
+        "removing": "Fjerner den tidligere installasjonen av {product} i {folder}",
+        "installing": "Installerer {product} {version}. Dette kan ta noen minutter...",
+        "registering": "Registrerer filtypene til {product}...",
+        "finishing": "Fullfører installasjonen av {product}..."
+    },
+    "pl_PL": {
+        "closing": "Zamykanie {product}, jeśli jest uruchomiony...",
+        "checking": "Sprawdzanie wcześniejszej instalacji {product}...",
+        "removing": "Usuwanie wcześniejszej instalacji {product} z folderu {folder}",
+        "installing": "Instalowanie {product} {version}. Może to potrwać kilka minut...",
+        "registering": "Rejestrowanie typów plików obsługiwanych przez {product}...",
+        "finishing": "Kończenie instalacji {product}..."
+    },
+    "pt_PT": {
+        "closing": "A fechar {product} se estiver em execução...",
+        "checking": "A procurar uma instalação anterior de {product}...",
+        "removing": "A remover a instalação anterior de {product} em {folder}",
+        "installing": "A instalar {product} {version}. Pode demorar alguns minutos...",
+        "registering": "A registar os tipos de ficheiro de {product}...",
+        "finishing": "A concluir a instalação de {product}..."
+    },
+    "pt_BR": {
+        "closing": "Fechando {product} se estiver em execução...",
+        "checking": "Verificando se há uma instalação anterior de {product}...",
+        "removing": "Removendo a instalação anterior de {product} em {folder}",
+        "installing": "Instalando {product} {version}. Isso pode levar alguns minutos...",
+        "registering": "Registrando os tipos de arquivo de {product}...",
+        "finishing": "Concluindo a instalação de {product}..."
+    },
+    "ru_RU": {
+        "closing": "Закрытие {product}, если приложение запущено...",
+        "checking": "Проверка наличия предыдущей установки {product}...",
+        "removing": "Удаление предыдущей установки {product} из {folder}",
+        "installing": "Установка {product} {version}. Это может занять несколько минут...",
+        "registering": "Регистрация типов файлов {product}...",
+        "finishing": "Завершение установки {product}..."
+    },
+    "zh_CN": {
+        "closing": "正在关闭 {product}（如果正在运行）...",
+        "checking": "正在检查是否已安装旧版 {product}...",
+        "removing": "正在卸载 {folder} 中的旧版 {product}",
+        "installing": "正在安装 {product} {version}。这可能需要几分钟...",
+        "registering": "正在注册 {product} 的文件类型...",
+        "finishing": "正在完成 {product} 的安装..."
+    },
+    "sk_SK": {
+        "closing": "Zatváranie aplikácie {product}, ak je spustená...",
+        "checking": "Vyhľadávanie staršej inštalácie aplikácie {product}...",
+        "removing": "Odstraňovanie staršej inštalácie aplikácie {product} z priečinka {folder}",
+        "installing": "Inštalácia aplikácie {product} {version}. Môže to trvať niekoľko minút...",
+        "registering": "Registrácia typov súborov aplikácie {product}...",
+        "finishing": "Dokončovanie inštalácie aplikácie {product}..."
+    },
+    "es_ES": {
+        "closing": "Cerrando {product} si está en ejecución...",
+        "checking": "Buscando una instalación anterior de {product}...",
+        "removing": "Eliminando la instalación anterior de {product} en {folder}",
+        "installing": "Instalando {product} {version}. Esto puede tardar unos minutos...",
+        "registering": "Registrando los tipos de archivo de {product}...",
+        "finishing": "Finalizando la instalación de {product}..."
+    },
+    "sv_SE": {
+        "closing": "Stänger {product} om det körs...",
+        "checking": "Söker efter en tidigare installation av {product}...",
+        "removing": "Tar bort den tidigare installationen av {product} i {folder}",
+        "installing": "Installerar {product} {version}. Detta kan ta några minuter...",
+        "registering": "Registrerar filtyperna för {product}...",
+        "finishing": "Slutför installationen av {product}..."
+    },
+    "tt_RU": {
+        "closing": "Эшләп торса, {product} ябыла...",
+        "checking": "{product} кушымтасының элек урнаштырылган нөсхәсе барлыгы тикшерелә...",
+        "removing": "{folder} папкасындагы элек урнаштырылган {product} нөсхәсе бетерелә",
+        "installing": "{product} {version} урнаштырыла. Бу берничә минут вакыт алырга мөмкин...",
+        "registering": "{product} кушымтасының файл төрләре теркәлә...",
+        "finishing": "{product} урнаштыру тәмамлана..."
+    },
+    "th_TH": {
+        "closing": "กำลังปิด {product} หากกำลังทำงานอยู่...",
+        "checking": "กำลังตรวจหาการติดตั้ง {product} รุ่นก่อนหน้า...",
+        "removing": "กำลังถอนการติดตั้ง {product} รุ่นก่อนหน้าใน {folder}",
+        "installing": "กำลังติดตั้ง {product} {version} ซึ่งอาจใช้เวลาสักครู่...",
+        "registering": "กำลังลงทะเบียนชนิดไฟล์ของ {product}...",
+        "finishing": "กำลังดำเนินการขั้นสุดท้ายในการติดตั้ง {product}..."
+    },
+    "zh_TW": {
+        "closing": "正在關閉 {product}（若正在執行）...",
+        "checking": "正在檢查是否已安裝舊版 {product}...",
+        "removing": "正在移除 {folder} 中的舊版 {product}",
+        "installing": "正在安裝 {product} {version}。這可能需要幾分鐘...",
+        "registering": "正在註冊 {product} 的檔案類型...",
+        "finishing": "正在完成 {product} 的安裝..."
+    },
+    "tr_TR": {
+        "closing": "{product} çalışıyorsa kapatılıyor...",
+        "checking": "Önceki bir {product} kurulumu aranıyor...",
+        "removing": "{folder} klasöründeki önceki {product} kurulumu kaldırılıyor",
+        "installing": "{product} {version} yükleniyor. Bu işlem birkaç dakika sürebilir...",
+        "registering": "{product} dosya türleri kaydediliyor...",
+        "finishing": "{product} kurulumu tamamlanıyor..."
+    },
+    "uk_UA": {
+        "closing": "Закриття {product}, якщо програму запущено...",
+        "checking": "Пошук попередньої інсталяції {product}...",
+        "removing": "Видалення попередньої інсталяції {product} з {folder}",
+        "installing": "Інсталяція {product} {version}. Це може тривати кілька хвилин...",
+        "registering": "Реєстрація типів файлів {product}...",
+        "finishing": "Завершення інсталяції {product}..."
+    },
+    "vi_VN": {
+        "closing": "Đang đóng {product} nếu đang chạy...",
+        "checking": "Đang kiểm tra bản cài đặt cũ của {product}...",
+        "removing": "Đang gỡ bỏ bản cài đặt cũ của {product} trong {folder}",
+        "installing": "Đang cài đặt {product} {version}. Quá trình này có thể mất vài phút...",
+        "registering": "Đang đăng ký các loại tệp của {product}...",
+        "finishing": "Đang hoàn tất cài đặt {product}..."
+    }
+}

@@ -29,6 +29,10 @@
 
 !ifndef BUILD_UNINSTALLER
 
+  ; The lines of text that we show above the progress bar, in the languages of the installer:
+  ; $(phoenixText_closing) and so on. Written by electron-builder.config.js from installerStrings.json.
+  !include "${__FILEDIR__}\installerStrings.generated.nsh"
+
   ; Turns the progress bar of the install page into a bar that moves without a percentage
   ; (_ON = 1), or back into the normal bar (_ON = 0). Does nothing in a silent install.
   ; 1004 is the progress bar of the NSIS install page, 0x08 is PBS_MARQUEE, 0x40A is PBM_SETMARQUEE.
@@ -63,9 +67,9 @@
       SetDetailsPrint textonly
     ${EndIf}
     !insertmacro PhoenixSetProgressBarMoving 0
-    DetailPrint "Registering the file types of ${PRODUCT_NAME}..."
+    DetailPrint "$(phoenixText_registering)"
     !insertmacro PhoenixWriteOpenWith
-    DetailPrint "Finishing the install of ${PRODUCT_NAME}..."
+    DetailPrint "$(phoenixText_finishing)"
     ; keep this line for the rest of the install step
     ${IfNot} ${Silent}
       SetDetailsPrint none
@@ -91,7 +95,7 @@
       ${EndIf}
       ; Only the Tauri installer writes uninstall.exe. Ours is "Uninstall <Product name>.exe".
       ${If} ${FileExists} "$R8\uninstall.exe"
-        DetailPrint "Removing the earlier ${PRODUCT_NAME} install in $R8"
+        DetailPrint "$(phoenixText_removing)"
         ; _?= makes the uninstaller run in place, so that ExecWait waits for it
         ExecWait '"$R8\uninstall.exe" /S _?=$R8'
         ; run in place, it cannot delete itself and its folder
@@ -161,7 +165,7 @@
     ${IfNot} ${Silent}
       SetDetailsPrint textonly
     ${EndIf}
-    DetailPrint "Closing ${PRODUCT_NAME} if it is running..."
+    DetailPrint "$(phoenixText_closing)"
     ; Update mode: the app started this installer as it was quitting. Give it up to 15 seconds
     ; to save its state and exit by itself, before _CHECK_APP_RUNNING closes what is left.
     ${If} ${isUpdated}
@@ -176,10 +180,10 @@
       ${LoopUntil} $R1 >= 30
     ${EndIf}
     !insertmacro _CHECK_APP_RUNNING
-    DetailPrint "Checking for an earlier install of ${PRODUCT_NAME}..."
+    DetailPrint "$(phoenixText_checking)"
     Call PhoenixUninstallTauri
     ; The files are unpacked as one step, which takes most of the time. This text stays until then.
-    DetailPrint "Installing ${PRODUCT_NAME} ${VERSION}. This can take a few minutes..."
+    DetailPrint "$(phoenixText_installing)"
     ; electron-builder unpacks the app with a plugin that does not move the progress bar, so the
     ; bar would stand still at a few percent and then jump to the end. Show a moving bar
     ; without a percentage for that time. customInstall puts the normal bar back.
