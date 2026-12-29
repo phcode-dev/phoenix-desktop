@@ -26,6 +26,9 @@ set -euo pipefail
 
 DESKTOP_DIR=$HOME/.local/share/applications
 UPDATE_JSON_URL="https://updates.phcode.io/tauri/update-latest-experimental-build.json"
+# Releases of the Electron line (26.0 and up) are listed in the electron/ folder, those of the
+# older line (5.5.x) in tauri/. Both are read, and the one with the higher version is installed.
+ELECTRON_UPDATE_JSON_URL="https://updates.phcode.io/electron/update-latest-experimental-build.json"
 ICON_URL="https://updates.phcode.io/icons/phoenix_icon.png"
 INSTALL_DIR="$HOME/.phoenix-code"
 LINK_DIR="$HOME/.local/bin"
@@ -130,20 +133,14 @@ gnome_keyring_present() {
   command -v gnome-keyring-daemon >/dev/null 2>&1
 }
 
-downloadLatestReleaseInfo() {
-  local release_info_file="$TMP_DIR/latest_release.json"
-  if [ ! -f "$release_info_file" ]; then
-    >&2 echo -e "${GREEN}Fetching the latest release information...${RESET}"
-    wget -qO "$release_info_file" "$UPDATE_JSON_URL" || {
-      >&2 echo -e "${RED}Failed to fetch release info from $UPDATE_JSON_URL. Check your internet connection.${RESET}"
-      exit 1
-    }
-  fi
-  grep -Po '"version"\s*:\s*"\K[^"]+' "$release_info_file" | head -n1
+# Prints the "version" of an update JSON file, nothing if it has none.
+getReleaseVersion() {
+  grep -Po '"version"\s*:\s*"\K[^"]+' "$1" 2>/dev/null | head -n1 || true
 }
 
-# Parses the linux-x86_64 download URL out of the update JSON without needing jq.
-getLinuxAppImageUrl() {
+# Prints the linux-x86_64 download URL of an update JSON file without needing jq, nothing if
+# it has none.
+getLinuxAppImageUrlOf() {
   awk '
     /"linux-x86_64"[[:space:]]*:/ { in_linux=1 }
     in_linux && /"url"[[:space:]]*:/ {
@@ -155,7 +152,47 @@ getLinuxAppImageUrl() {
         exit
       }
     }
-  ' "$TMP_DIR/latest_release.json"
+  ' "$1" 2>/dev/null || true
+}
+
+# Fetches an update JSON. Returns 0 only if it names a version and a linux-x86_64 AppImage.
+fetchReleaseInfo() {
+  local url="$1" file="$2"
+  wget -qO "$file" "$url" 2>/dev/null || return 1
+  [ -n "$(getReleaseVersion "$file")" ] && [ -n "$(getLinuxAppImageUrlOf "$file")" ]
+}
+
+# Fetches the release info once and prints the latest version. The Electron file is used when
+# it can be fetched, names a Linux AppImage and has the higher version. It is left out without
+# an error when it is not there, so the other file alone is enough.
+downloadLatestReleaseInfo() {
+  local release_info_file="$TMP_DIR/latest_release.json"
+  if [ ! -f "$release_info_file" ]; then
+    >&2 echo -e "${GREEN}Fetching the latest release information...${RESET}"
+    local main_file="$TMP_DIR/release_main.json" electron_file="$TMP_DIR/release_electron.json"
+    local main_version="" electron_version=""
+    if fetchReleaseInfo "$UPDATE_JSON_URL" "$main_file"; then
+      main_version=$(getReleaseVersion "$main_file")
+    fi
+    if fetchReleaseInfo "$ELECTRON_UPDATE_JSON_URL" "$electron_file"; then
+      electron_version=$(getReleaseVersion "$electron_file")
+    fi
+    if [ -z "$main_version" ] && [ -z "$electron_version" ]; then
+      >&2 echo -e "${RED}Failed to fetch release info from $UPDATE_JSON_URL. Check your internet connection.${RESET}"
+      exit 1
+    fi
+    if [ -n "$electron_version" ] && [ "$electron_version" != "$main_version" ] &&
+        [ "$(printf '%s\n' "$main_version" "$electron_version" | sort -V | tail -n1)" = "$electron_version" ]; then
+      cp "$electron_file" "$release_info_file"
+    else
+      cp "$main_file" "$release_info_file"
+    fi
+  fi
+  getReleaseVersion "$release_info_file"
+}
+
+getLinuxAppImageUrl() {
+  getLinuxAppImageUrlOf "$TMP_DIR/latest_release.json"
 }
 
 # Generates the `phcode` wrapper script. The wrapper runs the AppImage directly,
