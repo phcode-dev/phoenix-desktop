@@ -25,6 +25,14 @@
 ; Runs in the uninstaller, also when an update removes the version before it.
 !macro customUnInstall
   !insertmacro PhoenixRemoveOpenWith
+  ; Removes the install folder itself. The uninstaller has removed all that is in it by now, but
+  ; not the folder: it is the working folder of the uninstaller (un.onInit sets it), and Windows
+  ; does not remove the working folder of a running program. RMDir without /r removes the folder
+  ; only when it is empty. Not in an update, where the new version installs into the same folder.
+  ${IfNot} ${isUpdated}
+    SetOutPath "$TEMP"
+    RMDir "$INSTDIR"
+  ${EndIf}
 !macroend
 
 !ifndef BUILD_UNINSTALLER
