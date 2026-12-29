@@ -614,7 +614,7 @@ Local builds of the installers work (unsigned). What is left, in order:
 
 - [x] 1. Open with on Windows: registry entries in the installer (`openWith.nsh`).
 - [x] 2. Open with on macOS: document types in the app, `open-file` in the shell.
-- [x] 3. Licence page and language selection in the Windows installer (35 languages), status text during the install. The progress bar is the normal one: a bar that moves without a percentage was tried and felt more stuck.
+- [x] 3. Licence page and language selection in the Windows installer (35 languages), status text and a moving progress bar during the install. Our line of text stays on screen: NSIS does not print its own lines (command lines, temp folders) over it.
 - [x] 4. Windows ARM64 and Intel Mac builds. `npm run releaseDistBundle -- arch=x64|arm64`
       builds for the other architecture (2026-12-27).
   - [x] Intel Mac: built on Apple Silicon, all binaries x86_64, starts under Rosetta.
