@@ -41,3 +41,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# written by electron-builder.config.js from installerStrings.json
+src-electron/installer/installerStrings.generated.nsh

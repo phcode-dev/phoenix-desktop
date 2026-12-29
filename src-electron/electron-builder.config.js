@@ -96,6 +96,56 @@ const WINDOWS_INSTALLER_LANGUAGES = [
     'uk_UA', 'vi_VN'
 ];
 
+// The lines of text that our additions to the Windows installer (installer/installer.nsh) show above the
+// progress bar are in installer/installerStrings.json, per installer language. NSIS needs them as
+// LangString lines, with the Windows id of the language. That file is written here, each time the
+// config is loaded, and installer.nsh includes it. A language or a line that is missing in the JSON
+// file is in English: NSIS fails the build when a text is missing for a language of the installer.
+const INSTALLER_STRINGS_NSH = path.join(__dirname, 'installer', 'installerStrings.generated.nsh');
+// placeholder in the JSON file -> what stands there in the NSIS script
+const INSTALLER_STRING_PLACEHOLDERS = {
+    '{product}': '${PRODUCT_NAME}',
+    '{version}': '${VERSION}',
+    '{folder}': '$R8' // the folder of the earlier install, see PhoenixUninstallTauri
+};
+
+function toNsisString(text) {
+    const placeholders = [];
+    // take the placeholders out, escape what NSIS reads as its own ($, quotes), put them back
+    let escaped = text.replace(/\{[a-z]+\}/g, (found) => {
+        if (!INSTALLER_STRING_PLACEHOLDERS[found]) {
+            throw new Error(`installerStrings.json: unknown placeholder ${found} in "${text}"`);
+        }
+        placeholders.push(INSTALLER_STRING_PLACEHOLDERS[found]);
+        return `\u0000${placeholders.length - 1}\u0000`;
+    });
+    escaped = escaped.replace(/\$/g, '$$$$').replace(/"/g, '$\\"').replace(/\r?\n/g, ' ');
+    return escaped.replace(/\u0000(\d+)\u0000/g, (found, index) => placeholders[Number(index)]);
+}
+
+function writeWindowsInstallerStrings() {
+    const { lcid } = require('app-builder-lib/out/util/langs');
+    const strings = readJSON('installer/installerStrings.json');
+    const english = strings.en_US;
+    const lines = [
+        '; Written by electron-builder.config.js from installerStrings.json. Do not edit, not in git.'
+    ];
+    for (const language of WINDOWS_INSTALLER_LANGUAGES) {
+        if (!lcid[language]) {
+            throw new Error(`No Windows language id for the installer language ${language}`);
+        }
+        for (const key of Object.keys(english)) {
+            const text = (strings[language] && strings[language][key]) || english[key];
+            lines.push(`LangString phoenixText_${key} ${lcid[language]} "${toNsisString(text)}"`);
+        }
+    }
+    fs.writeFileSync(INSTALLER_STRINGS_NSH, lines.join('\r\n') + '\r\n');
+}
+
+if (process.platform === 'win32') {
+    writeWindowsInstallerStrings();
+}
+
 module.exports = {
     afterPack: adHocSignUnsignedMacApp,
 
