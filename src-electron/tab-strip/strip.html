@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- The project tab strip: the page of a project window, see ../project-tabs.js.
+     The Phoenix tabs are views laid over this page, below the strip. -->
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'">
+    <title>Project tabs</title>
+    <link rel="stylesheet" href="strip.css">
+</head>
+<body>
+    <div class="ptabs">
+        <div class="win-lights"></div>
+        <button class="ptab-btn ptab-btn--list" title="All project tabs" hidden>
+            <svg viewBox="0 0 10 10" width="10" height="10"><path d="M1.5 3.5L5 7l3.5-3.5" fill="none"
+                 stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <div class="ptabs-list"></div>
+        <button class="ptab-btn ptab-btn--add" title="Open a project…">+</button>
+        <div class="ptabs-drag"></div>
+        <div class="caption">
+            <span data-action="minimize" title="Minimise"><svg viewBox="0 0 10 10" width="10" height="10"><path
+                d="M0 5h10" stroke="currentColor"/></svg></span>
+            <span data-action="maximize" title="Maximise"><svg viewBox="0 0 10 10" width="10" height="10"><rect
+                x="1" y="1" width="8" height="8" fill="none" stroke="currentColor"/></svg></span>
+            <span data-action="close" class="close" title="Close"><svg viewBox="0 0 10 10" width="10"
+                height="10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor"/></svg></span>
+        </div>
+    </div>
+    <script src="strip.js"></script>
+</body>
+</html>

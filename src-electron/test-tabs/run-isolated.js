@@ -1,0 +1,466 @@
+/**
+ * Test launcher for project tabs. Not part of the app: kept out of installers by electron-builder.config.js.
+ * Starts the real shell (../main.js) with project tabs on, an isolated profile and app data folder and an
+ * in-memory keychain, so it can run next to an installed or a dev Phoenix.
+ *
+ *   node_modules/electron/dist/electron test-tabs/run-isolated.js --data=<dir> [--scenario=<outDir>] [--tabs=a,b]
+ *
+ * --scenario runs the checks below, writes results.json and screenshots to outDir and quits the app.
+ */
+const path = require('path');
+const fs = require('fs');
+const { execFileSync } = require('child_process');
+
+function arg(name, fallback) {
+    const hit = process.argv.find(a => a.startsWith(`--${name}=`));
+    return hit ? hit.slice(name.length + 3) : fallback;
+}
+const DATA_DIR = arg('data');
+if (!DATA_DIR) {
+    console.error('--data=<dir> is required');
+    process.exit(2);
+}
+fs.mkdirSync(DATA_DIR, { recursive: true });
+process.env.XDG_DATA_HOME = path.join(DATA_DIR, 'xdg-data');
+fs.mkdirSync(process.env.XDG_DATA_HOME, { recursive: true });
+if (process.platform === 'win32') {
+    process.env.LOCALAPPDATA = process.env.XDG_DATA_HOME;
+}
+if (process.platform === 'darwin') {
+    process.env.HOME = path.join(DATA_DIR, 'home');
+    fs.mkdirSync(path.join(process.env.HOME, 'Documents'), { recursive: true });
+}
+
+const fakeKeys = new Map();
+require.cache[require.resolve('keytar')] = {
+    id: require.resolve('keytar'), filename: require.resolve('keytar'), loaded: true,
+    exports: {
+        getPassword: async (s, a) => fakeKeys.get(`${s}|${a}`) || null,
+        setPassword: async (s, a, p) => { fakeKeys.set(`${s}|${a}`, p); },
+        deletePassword: async (s, a) => fakeKeys.delete(`${s}|${a}`),
+        findCredentials: async () => []
+    }
+};
+
+const { app, BrowserWindow } = require('electron');
+app.setPath('userData', path.join(DATA_DIR, 'profile'));
+
+const SCENARIO_DIR = arg('scenario');
+const TABS = (arg('tabs', '') || '').split(',').filter(Boolean);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// platform path -> Phoenix virtual path
+const vfs = p => '/tauri' + (process.platform === 'win32' ? '/' + p.replace(/\\/g, '/').replace(':', '') : p);
+const log = (...a) => console.log('[scenario]', ...a);
+
+function phnodeCount() {
+    if (process.platform === 'win32') {
+        try {
+            const out = execFileSync('powershell', ['-NoProfile', '-Command',
+                `Get-CimInstance Win32_Process -Filter "Name='phnode.exe'" | ForEach-Object { "$($_.ParentProcessId)" }`],
+            { encoding: 'utf8' });
+            return out.split('\n').filter(l => Number(l.trim()) === process.pid).length;
+        } catch (e) { return -1; }
+    }
+    try {
+        const out = execFileSync('ps', ['-eo', 'ppid=,args='], { encoding: 'utf8' });
+        return out.split('\n').map(l => l.trim().split(/\s+/)).filter(p => Number(p[0]) === process.pid && /phnode/.test(p[1] || '')).length;
+    } catch (e) { return -1; }
+}
+
+const READY = `!!(window.isNodeReady && document.querySelector('.main-view') &&
+    !document.querySelector('.main-view').classList.contains('forced-hidden') &&
+    document.querySelector('#project-files-container li'))`;
+async function waitReady(tab, timeoutMs = 90000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        let ok = false;
+        try { ok = await tab.webContents.executeJavaScript(READY, true); } catch (e) { /* not there yet */ }
+        if (ok) { return Date.now() - start; }
+        await sleep(150);
+    }
+    return -1;
+}
+async function waitFor(fn, timeoutMs = 20000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        if (await fn()) { return true; }
+        await sleep(100);
+    }
+    return false;
+}
+
+async function runScenario() {
+    const projectTabs = require('../project-tabs');
+    const out = { when: new Date().toISOString(), platform: process.platform, steps: {} };
+    fs.mkdirSync(SCENARIO_DIR, { recursive: true });
+    const save = () => fs.writeFileSync(path.join(SCENARIO_DIR, 'results.json'), JSON.stringify(out, null, 2));
+    const step = async (name, fn) => {
+        try { out.steps[name] = await fn(); } catch (e) { out.steps[name] = { error: String(e && e.stack || e) }; }
+        log(`${name}:`, JSON.stringify(out.steps[name]).slice(0, 700));
+        save();
+    };
+    const js = (tab, code) => tab.webContents.executeJavaScript(code, true);
+    const stripJs = (host, code) => host.win.webContents.executeJavaScript(code, true);
+    const shot = async (host, name) => {
+        const isX11 = process.platform === 'linux' &&
+            (app.commandLine.getSwitchValue('ozone-platform') === 'x11' || process.env.XDG_SESSION_TYPE === 'x11');
+        if (isX11) {
+            const xid = '0x' + host.win.getNativeWindowHandle().readUInt32LE(0).toString(16);
+            try { execFileSync('import', ['-window', xid, path.join(SCENARIO_DIR, name)]); return name; } catch (e) { return String(e).slice(0, 200); }
+        }
+        if (process.platform === 'win32') {
+            const { screen } = require('electron');
+            const px = screen.dipToScreenRect(host.win, host.win.getBounds());
+            const file = path.join(SCENARIO_DIR, name);
+            const ps = `Add-Type -AssemblyName System.Drawing; $b = New-Object System.Drawing.Bitmap(${px.width}, ${px.height});` +
+                `$g = [System.Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(${px.x}, ${px.y}, 0, 0, $b.Size);` +
+                `$b.Save('${file.replace(/'/g, "''")}'); $g.Dispose(); $b.Dispose()`;
+            try { execFileSync('powershell', ['-NoProfile', '-Command', ps]); return name; } catch (e) { return String(e).slice(0, 200); }
+        }
+        const img = await host.win.webContents.capturePage();
+        fs.writeFileSync(path.join(SCENARIO_DIR, name), img.toPNG());
+        return name + ' (strip page only)';
+    };
+    const stripTabs = host => stripJs(host, `Array.from(document.querySelectorAll('.ptab')).map(e =>
+        ({ id: e.dataset.id, label: e.querySelector('.ptab-label').textContent, active: e.classList.contains('ptab--active'),
+           width: Math.round(e.getBoundingClientRect().width) }))`);
+
+    await waitFor(() => projectTabs.allTabs().length > 0);
+    const host = projectTabs.getLastFocusedHost();
+    const main = projectTabs.allTabs()[0];
+
+    await step('first tab', async () => ({
+        readyMs: await waitReady(main),
+        label: await js(main, 'window.electronAPI.getCurrentWindowLabel()'),
+        isProjectTab: await js(main, 'window.electronAPI.isProjectTab()'),
+        hasCloseHandler: main.hasCloseHandler,
+        windowTitle: host.win.getTitle(),
+        tabTitle: main.title,
+        projectPath: main.projectPath, projectName: main.projectName,
+        strip: await stripTabs(host),
+        browserWindows: BrowserWindow.getAllWindows().length,
+        tabBounds: main.view.getBounds(), content: host.win.getContentSize(),
+        shot: await shot(host, '1-first-tab.png')
+    }));
+
+    const opened = [];
+    await step('open projects in new tabs', async () => {
+        const r = [];
+        for (const p of TABS) {
+            const tab = await projectTabs.openProjectInTab(host, p);
+            opened.push(tab);
+            r.push({ label: tab.label, readyMs: await waitReady(tab), title: tab.title,
+                projectInPage: await js(tab, `document.querySelector('#project-title').textContent.trim()`) });
+        }
+        await sleep(500);
+        return { tabs: r, labels: await js(main, 'window.electronAPI.getWindowLabels()'),
+            instanceCount: await js(main, 'Phoenix.app.getPhoenixInstanceCount()'),
+            mainIsPrimary: await js(main, 'Phoenix.app.isPrimaryDesktopPhoenixWindow()'),
+            strip: await stripTabs(host), phnode: phnodeCount(), windowTitle: host.win.getTitle(),
+            shot: await shot(host, '2-three-tabs.png') };
+    });
+
+    await step('same project again focuses its tab', async () => {
+        if (!TABS.length) { return 'skipped'; }
+        projectTabs.activate(host, main);
+        const before = projectTabs.allTabs().length;
+        const tab = await projectTabs.openProjectInTab(host, TABS[0]);
+        return { sameTab: tab === opened[0], tabsBefore: before, tabsAfter: projectTabs.allTabs().length,
+            active: host.active.label };
+    });
+
+    await step('switch from the strip, visibility', async () => {
+        await stripJs(host, `document.querySelector('.ptab[data-id="main"]').click()`);
+        await sleep(400);
+        const r = { active: host.active.label, mainVisible: await js(main, 'document.visibilityState') };
+        if (opened[0]) { r.otherVisible = await js(opened[0], 'document.visibilityState'); }
+        return r;
+    });
+
+    await step('hidden tab timers with throttling off', async () => {
+        if (!opened[0]) { return 'skipped'; }
+        return js(opened[0], `new Promise(r => { let i = 0; const iv = setInterval(() => i++, 10);
+            setTimeout(() => { clearInterval(iv); r({ visibility: document.visibilityState, ticksIn3s: i }); }, 3000); })`);
+    });
+
+    await step('project switch stays in the tab; dialog if another tab has the project', async () => {
+        const extra = arg('extra');
+        if (!extra || !opened.length) { return 'skipped'; }
+        const PM = `brackets.getModule("project/ProjectManager")`;
+        const title = tab => js(tab, `document.querySelector('#project-title').textContent.trim()`);
+        const dialogButtons = tab => js(tab, `Array.from(document.querySelectorAll('.modal.instance .dialog-button')).map(b => b.dataset.buttonId)`);
+        const click = (tab, id) => js(tab, `document.querySelector('.modal.instance .dialog-button[data-button-id="${id}"]').click(); 1`);
+        const other = opened[opened.length - 1];
+        const otherPath = other.projectPath;
+        const r = { tabsBefore: projectTabs.allTabs().length, mainBefore: await title(main) };
+        // 1. a project that no tab has: opens here, no new tab, no dialog
+        projectTabs.activate(host, main);
+        js(main, `${PM}.openProject(${JSON.stringify(vfs(extra))}); 1`);
+        await waitFor(async () => (await title(main)) !== r.mainBefore, 15000);
+        r.afterSwitch = { main: await title(main), tabs: projectTabs.allTabs().length, mainProjectPath: main.projectPath };
+        // 2. a project that another tab has: dialog; "switch" shows that tab and this one keeps its project
+        r.otherPath = otherPath; r.otherVfs = vfs(otherPath);
+        js(main, `${PM}.openProject(${JSON.stringify(vfs(otherPath))}); 1`);
+        r.dialogShown = await waitFor(async () => (await dialogButtons(main)).includes('switchToProjectTab'), 8000);
+        r.buttons = await dialogButtons(main);
+        r.shot = await shot(host, '8-open-in-other-tab-dialog.png');
+        await click(main, 'switchToProjectTab');
+        await sleep(1000);
+        r.afterSwitchToTab = { active: host.active.label, expected: other.label, main: await title(main), tabs: projectTabs.allTabs().length };
+        // 3. the same, "open here": this tab gets the project too
+        projectTabs.activate(host, main);
+        js(main, `${PM}.openProject(${JSON.stringify(vfs(otherPath))}); 1`);
+        await waitFor(async () => (await dialogButtons(main)).includes('openProjectHere'), 8000);
+        await click(main, 'openProjectHere');
+        await waitFor(async () => (await title(main)) === (await title(other)), 15000);
+        r.afterOpenHere = { main: await title(main), other: await title(other), active: host.active.label, tabs: projectTabs.allTabs().length };
+        return r;
+    });
+
+    await step('move a tab to a new window and back, Phoenix keeps running', async () => {
+        if (host.tabs.length < 2) { return 'skipped'; }
+        const windows = () => BrowserWindow.getAllWindows().filter(w => projectTabs.isHostWindow(w)).length;
+        const tab = host.tabs[host.tabs.length - 1];
+        await js(tab, `window.__moveMarker = 'kept'; 1`);
+        const r = { before: { tabs: projectTabs.allTabs().length, windows: windows(), hostTabs: host.tabs.length } };
+        const target = projectTabs.moveTabToNewWindow(tab);
+        await sleep(1500);
+        r.moved = { tabs: projectTabs.allTabs().length, windows: windows(), hostTabs: host.tabs.length,
+            targetTabs: target.tabs.map(t => t.label), targetActive: target.active.label, hostActive: host.active && host.active.label,
+            marker: await js(tab, 'window.__moveMarker'), tabBounds: tab.view.getBounds(),
+            isProjectTab: await js(tab, 'window.electronAPI.isProjectTab()'),
+            labels: await js(main, 'window.electronAPI.getWindowLabels()'), phnode: phnodeCount(),
+            shot: await shot(target, '9-moved-tab-window.png') };
+        projectTabs.moveTabToHost(tab, host);
+        await sleep(1500);
+        r.back = { tabs: projectTabs.allTabs().length, windows: windows(), hostTabs: host.tabs.length,
+            active: host.active.label, marker: await js(tab, 'window.__moveMarker'), phnode: phnodeCount() };
+        return r;
+    });
+
+    await step('next / previous project tab commands and menu items', async () => {
+        projectTabs.activate(host, host.tabs[0]);
+        const order = host.tabs.map(t => t.label);
+        const exec = id => js(host.active, `brackets.getModule("command/CommandManager").execute(${JSON.stringify(id)}); 1`);
+        const seen = [host.active.label];
+        await exec('file.nextProjectTab'); await sleep(300); seen.push(host.active.label);
+        await exec('file.nextProjectTab'); await sleep(300); seen.push(host.active.label);
+        await exec('file.previousProjectTab'); await sleep(300); seen.push(host.active.label);
+        return { order, seen,
+            menuItems: await js(main, `Array.from(document.querySelectorAll('#file-menu-dropdown a, #file-menu a')).map(a => a.textContent.trim()).filter(t => /Tab( |$)/.test(t))`),
+            keys: await js(main, `["file.nextProjectTab","file.previousProjectTab"].map(c => brackets.getModule("command/KeyBindingManager").getKeyBindings(c).map(k => k.key))`) };
+    });
+
+    await step('New Project Tab command (Ctrl-T), menus of the tab commands', async () => {
+        const before = host.tabs.length;
+        await js(host.active, `brackets.getModule("command/CommandManager").execute("file.newProjectTab"); 1`);
+        const added = await waitFor(() => host.tabs.length === before + 1, 8000);
+        const tab = host.tabs[host.tabs.length - 1];
+        const result = { before, after: host.tabs.length, added };
+        if (added) {
+            result.readyMs = await waitReady(tab);
+            result.title = tab.title;
+            projectTabs.requestCloseTab(tab);
+            result.closed = await waitFor(() => tab.isDestroyed(), 20000);
+        }
+        const items = menu => `Array.from(document.querySelectorAll('#${menu} .dropdown-menu > li')).map(a => a.querySelector('hr, .divider') || a.classList.contains('divider') ? '---' : a.textContent.trim().replace(/\\s+/g, ' ')).slice(0, 12)`;
+        result.fileMenu = await js(main, items('file-menu'));
+        result.navigateMenu = await js(main, items('navigate-menu'));
+        result.keys = await js(main, `["file.newProjectTab","navigate.gotoDefinition","file.reopen_closed"].map(c => brackets.getModule("command/KeyBindingManager").getKeyBindings(c).map(k => k.key))`);
+        return result;
+    });
+
+    await step('File > New Window: default project in a new window, or its tab if open', async () => {
+        const exec = (tab, id) => js(tab, `brackets.getModule("command/CommandManager").execute(${JSON.stringify(id)}); 1`);
+        const windows = () => BrowserWindow.getAllWindows().filter(w => projectTabs.isHostWindow(w)).length;
+        const before = { tabs: projectTabs.allTabs().length, windows: windows() };
+        // the default project is already open in the first tab: New Window opens one more of it
+        projectTabs.activate(host, opened[0]);
+        await exec(opened[0], 'file.new_window');
+        await waitFor(() => windows() > before.windows, 8000);
+        const second = projectTabs.allTabs().find(t => t.host !== host);
+        const whenOpen = { tabs: projectTabs.allTabs().length, windows: windows() };
+        if (second) {
+            whenOpen.readyMs = await waitReady(second);
+            whenOpen.title = second.title;
+            second.host.win.close();
+            whenOpen.closed = await waitFor(() => second.isDestroyed(), 20000);
+            await sleep(1000);
+        }
+        // a project that is not open goes to a new window
+        const folder = arg('window');
+        if (!folder) { return { before, whenOpen }; }
+        await js(main, `Phoenix.app.openProjectInNewWindow(${JSON.stringify(vfs(folder))}); 1`);
+        await waitFor(() => windows() > before.windows, 8000);
+        const added = projectTabs.allTabs().find(t => t.host !== host);
+        const r = { before, whenOpen, afterNewWindow: { tabs: projectTabs.allTabs().length, windows: windows() } };
+        if (added) {
+            r.readyMs = await waitReady(added);
+            r.title = added.title;
+            r.label = added.label;
+            r.labelsSeenByMain = await js(main, 'window.electronAPI.getWindowLabels()');
+            r.shot = await shot(added.host, '6-second-window.png');
+            // closing the second window closes only its tab; the app keeps running
+            added.host.win.close();
+            r.secondWindowClosed = await waitFor(() => added.isDestroyed(), 20000);
+            await sleep(1000);
+            r.afterClose = { tabs: projectTabs.allTabs().length, windows: windows(), phnode: phnodeCount() };
+        }
+        return r;
+    });
+
+    await step('many tabs: shrink, scroll, list button', async () => {
+        const [w, h] = host.win.getSize();
+        host.win.setSize(820, h);
+        await sleep(700);
+        const narrow = { strip: await stripTabs(host),
+            listButtonShown: await stripJs(host, `!document.querySelector('.ptab-btn--list').hidden`),
+            scroll: await stripJs(host, `(() => { const l = document.querySelector('.ptabs-list'); return { scrollWidth: l.scrollWidth, clientWidth: l.clientWidth }; })()`),
+            shot: await shot(host, '3-narrow.png') };
+        host.win.setSize(w, h);
+        await sleep(500);
+        return narrow;
+    });
+
+    await step('reorder from the strip', async () => {
+        const ids = (await stripTabs(host)).map(t => t.id);
+        const reversed = [...ids].reverse();
+        await stripJs(host, `window.tabStrip.reorder(${JSON.stringify(reversed)})`);
+        await sleep(300);
+        const after = (await stripTabs(host)).map(t => t.id);
+        return { before: ids, after, shellOrder: host.tabs.map(t => t.label) };
+    });
+
+    await step('close a tab from the strip: Phoenix is asked, phnode is killed', async () => {
+        const victim = opened[opened.length - 1];
+        if (!victim) { return 'skipped'; }
+        const before = { tabs: projectTabs.allTabs().length, phnode: phnodeCount() };
+        await stripJs(host, `document.querySelector('.ptab[data-id="${victim.label}"] .ptab-close').click()`);
+        const closed = await waitFor(() => victim.isDestroyed(), 20000);
+        await sleep(1500);
+        return { closed, before, after: { tabs: projectTabs.allTabs().length, phnode: phnodeCount() },
+            labels: await js(main, 'window.electronAPI.getWindowLabels()'), active: host.active.label,
+            shot: await shot(host, '4-after-close.png') };
+    });
+
+    await step('+ button: a new tab with the default project, no dialog', async () => {
+        const before = projectTabs.allTabs().length;
+        await host.win.webContents.executeJavaScript(`document.querySelector('.ptab-btn--add').click(); 1`);
+        await waitFor(() => projectTabs.allTabs().length > before, 8000);
+        const tabs = projectTabs.allTabs();
+        const added = tabs.length > before ? tabs[tabs.length - 1] : null;
+        const r = { tabsBefore: before, tabsAfter: tabs.length };
+        if (added) {
+            r.readyMs = await waitReady(added);
+            r.label = added.label; r.title = added.title; r.projectPath = added.projectPath;
+            r.projectInPage = await js(added, `document.querySelector('#project-title').textContent.trim()`);
+            r.closed = (projectTabs.requestCloseTab(added), await waitFor(() => added.isDestroyed(), 20000));
+        }
+        return r;
+    });
+
+    await step('the strip follows the zoom of Phoenix', async () => {
+        const probe = async () => ({ hostZoom: host.zoom, stripZoom: host.win.webContents.getZoomFactor(),
+            tabZoom: host.active.webContents.getZoomFactor(), tabY: host.active.view.getBounds().y,
+            stripInnerHeight: await host.win.webContents.executeJavaScript('window.innerHeight'),
+            stripCssHeight: await host.win.webContents.executeJavaScript(`document.querySelector('.ptabs').getBoundingClientRect().height`),
+            stripFontPx: await host.win.webContents.executeJavaScript(`getComputedStyle(document.querySelector('.ptab-label')).fontSize`),
+            appMenuFontPx: await js(host.active, `getComputedStyle(document.querySelector('#titlebar .dropdown-toggle, #main-toolbar .dropdown-toggle, .dropdown-toggle')).fontSize`) });
+        const r = { at1: await probe() };
+        await js(host.active, `Phoenix.app.zoomWebView(1.5); 1`);
+        await sleep(800);
+        r.at150 = await probe();
+        r.shot150 = await shot(host, '7-zoom-150.png');
+        if (arg('holdZoom')) { log('holding zoom 150'); await sleep(Number(arg('holdZoom'))); }
+        await js(host.active, `Phoenix.app.zoomWebView(1); 1`);
+        await sleep(800);
+        r.backTo1 = await probe();
+        return r;
+    });
+
+    await step('maximize and restore: the tab fills the window', async () => {
+        const probe = async () => { const b = host.active.view.getBounds();
+            const page = await host.win.webContents.executeJavaScript('[window.innerWidth, window.innerHeight]');
+            return { content: host.win.getContentSize(), page, tab: b, fills: Math.abs(b.width - page[0]) <= 2 && Math.abs(b.y + b.height - page[1]) <= 2 }; };
+        const r = { before: await probe() };
+        host.win.maximize(); await sleep(1500);
+        r.maximized = await probe(); r.isMaximized = host.win.isMaximized();
+        host.win.unmaximize(); await sleep(1500);
+        r.restored = await probe();
+        return r;
+    });
+
+    await step('full screen keeps the strip', async () => {
+        host.win.setFullScreen(true);
+        await sleep(2500);
+        const r = { isFullScreen: host.win.isFullScreen(), content: host.win.getContentSize(), tab: host.active.view.getBounds(),
+            pageSaysFullscreen: await js(host.active, 'window.electronAPI.isFullscreen()') };
+        host.win.setFullScreen(false);
+        await sleep(2500);
+        return r;
+    });
+
+    await step('window close with unsaved changes: cancel keeps every tab', async () => {
+        const dirty = host.tabs[host.tabs.length - 1];
+        projectTabs.activate(host, dirty);
+        await js(dirty, `(async () => { const CM = brackets.getModule("command/CommandManager");
+            await CM.execute("file.newDoc");
+            const ed = brackets.getModule("editor/EditorManager").getActiveEditor();
+            ed.document.setText("unsaved text from the tabs scenario"); return ed.document.isDirty; })()`);
+        await sleep(500);
+        const before = projectTabs.allTabs().length;
+        projectTabs.activate(host, host.tabs[0]);
+        // close of a background tab with unsaved changes: the tab is shown with its prompt
+        projectTabs.requestCloseTab(dirty);
+        const tabPrompt = await waitFor(() => js(dirty, `!!document.querySelector('.modal.instance .dialog-button[data-button-id="cancel"]')`).catch(() => false), 25000);
+        const closeOfDirtyTab = { prompted: !!tabPrompt, shown: host.active === dirty, tabs: projectTabs.allTabs().length };
+        await js(dirty, `document.querySelector('.modal.instance .dialog-button[data-button-id="cancel"]').click(); 1`);
+        await sleep(800);
+        projectTabs.activate(host, host.tabs[0]);
+        host.win.close();
+        // tabs without changes close; the dirty one shows the prompt
+        const prompted = await waitFor(() => js(dirty, `!!document.querySelector('.modal.instance .dialog-button[data-button-id="cancel"]')`).catch(() => false), 25000);
+        const atPrompt = { closeOfDirtyTab, tabs: projectTabs.allTabs().length, active: host.active && host.active.label, dirty: dirty.label,
+            closingPending: host.closingAskedAt > 0,
+            stripDirty: await host.win.webContents.executeJavaScript(`Array.from(document.querySelectorAll('.ptab')).map(e => e.classList.contains('ptab--dirty'))`),
+            shot: await shot(host, '5-unsaved-prompt.png') };
+        await js(dirty, `document.querySelector('.modal.instance .dialog-button[data-button-id="cancel"]').click(); 1`);
+        await sleep(1500);
+        return { tabsBefore: before, prompted, atPrompt,
+            afterCancel: { tabs: projectTabs.allTabs().length, closingPending: host.closingAskedAt > 0,
+                windowAlive: !host.win.isDestroyed() } };
+    });
+
+    // answers the unsaved changes prompt of any tab with "Don't Save" during the final close
+    const dontSave = setInterval(() => {
+        for (const tab of projectTabs.allTabs()) {
+            js(tab, `(() => { const b = document.querySelector('.modal.instance .dialog-button[data-button-id="dontsave"]'); if (b) { b.click(); } })()`).catch(() => {});
+        }
+    }, 500);
+    dontSave.unref();
+
+    await step('close the window: every tab is asked, the app quits', async () => {
+        const before = { tabs: projectTabs.allTabs().length, phnode: phnodeCount() };
+        out.steps['close the window (before)'] = before;
+        save();
+        host.win.close();
+        // the app exits when the last tab is gone; if it does not, report what is left
+        await sleep(25000);
+        return { stillRunning: true, tabsLeft: projectTabs.allTabs().length, phnode: phnodeCount() };
+    });
+    app.exit(3);
+}
+
+require('../main.js');
+
+if (SCENARIO_DIR) {
+    app.whenReady().then(() => runScenario().catch(err => { console.error(err); app.exit(4); }));
+} else if (TABS.length) {
+    app.whenReady().then(async () => {
+        const projectTabs = require('../project-tabs');
+        await waitFor(() => projectTabs.allTabs().length > 0);
+        for (const p of TABS) {
+            await projectTabs.openProjectInTab(projectTabs.getLastFocusedHost(), p);
+        }
+    });
+}

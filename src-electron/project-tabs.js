@@ -1,0 +1,947 @@
+/**
+ * Project tabs: one window holds several Phoenix instances, each in its own tab.
+ * Design and decisions: docs/project-tabs.md in the Phoenix Pro repository
+ *
+ * A project window is a BrowserWindow with no OS title bar. Its own page is the tab strip
+ * (tab-strip/strip.html). Each tab is a WebContentsView laid over the page below the strip, with the same
+ * preload as a normal Phoenix window. Only the active tab's view is visible.
+ *
+ * The strip is the window's own page and not a view, because the window controls overlay tells only the
+ * window's page where the minimise/maximise/close buttons are (project-tabs.md, section 11, run 2).
+ *
+ * Every tab keeps the label it would have had as a window ('main', 'phcode-1', ...), so Phoenix sees the same
+ * instances as before. main-window-ipc.js keeps the registry of labels and asks this module what a "window"
+ * call means when it comes from a tab.
+ *
+ * This is the only layout of the desktop app: the app window always has the strip, also with one project open.
+ */
+
+const { app, BrowserWindow, WebContentsView, ipcMain, Menu, dialog } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { execFileSync } = require('child_process');
+const { DEFAULTS } = require('./window-state');
+const { phoenixLoadURL, productName } = require('./config');
+
+// the height of Google Chrome's tab bar; the same value as --ptab-strip-h in tab-strip/strip.css
+const STRIP_HEIGHT = 41;
+// The strip is dark in the light theme too (project-tabs.md, section 7).
+const STRIP_BG = '#111111';
+const CAPTION_SYMBOL_COLOR = '#e0e0e0';
+const TAB_BG = '#1d1f21';
+// Phoenix reads the project to open from this query parameter (see CLI_ARGS_QUERY_PARAM in shell.js of phoenix).
+const CLI_ARGS_QUERY_PARAM = 'CLI_ARGS';
+
+// Up to this many tabs open without a memory check. Above it a new tab opens only if the machine has free
+// memory, else the user is warned. The hard limit is MAX_WINDOWS in main-window-ipc.js.
+const TABS_WITHOUT_MEMORY_CHECK = 5;
+// A loaded tab measured 0.4 GB in Linux and 0.65 GB in Windows.
+const FREE_MEMORY_NEEDED_FOR_TAB_MB = 1024;
+
+// When a window is closed, its tabs are asked one after the other. A tab that shows an unsaved changes prompt
+// holds the sequence. Phoenix tells us of a cancel with 'cancel-close'. A Phoenix build that does not, leaves
+// the sequence waiting, so an answer that comes later than this is not taken as part of the window close.
+const WINDOW_CLOSE_ANSWER_MAX_WAIT_MS = 15000;
+
+// User visible text of the shell. The page has its own translations; these few are shown by the OS menus.
+const STRINGS = {
+    CLOSE_TAB: 'Close Tab',
+    CLOSE_OTHER_TABS: 'Close Other Tabs',
+    CLOSE_TABS_TO_RIGHT: 'Close Tabs to the Right',
+    MOVE_TAB_TO_NEW_WINDOW: 'Move Tab to New Window',
+    // {0}: the title of the window
+    MOVE_TAB_TO_WINDOW: 'Move Tab to Window "{0}"',
+    OPEN_PROJECT_TITLE: 'Open Project',
+    MAX_TABS_TITLE: 'Too many projects are open',
+    MAX_TABS_MESSAGE: 'Close a project tab to open another one.',
+    LOW_MEMORY_TITLE: 'This computer is low on memory',
+    LOW_MEMORY_MESSAGE: 'Opening one more project may slow things down. You may need to close some project tabs.',
+    OPEN_ANYWAY: 'Open Anyway',
+    CANCEL: 'Cancel'
+};
+
+/** @type {Set<Host>} */
+const hosts = new Set();
+/** @type {Map<number, Tab>} webContents id of a tab view -> tab */
+const tabsByWebContentsId = new Map();
+/** @type {Host|null} */
+let lastFocusedHost = null;
+
+/**
+ * How the window buttons are made.
+ * - macOS ('mac'): the traffic lights of the OS stay.
+ * - Windows ('overlay'): the native buttons as an overlay, the only way to keep the Snap Layouts flyout.
+ * - Linux ('drawn'): the strip draws them as in the design.
+ */
+function captionMode() {
+    if (process.platform === 'darwin') {
+        return 'mac';
+    }
+    return process.platform === 'win32' ? 'overlay' : 'drawn';
+}
+
+function windowIpc() {
+    // required late: main-window-ipc.js requires this module too
+    return require('./main-window-ipc');
+}
+
+function samePath(a, b) {
+    if (!a || !b) {
+        return false;
+    }
+    const left = path.resolve(a), right = path.resolve(b);
+    return process.platform === 'win32' || process.platform === 'darwin'
+        ? left.toLowerCase() === right.toLowerCase()
+        : left === right;
+}
+
+/**
+ * "• index.html (myProject) — Phoenix Code" style titles are built in DocumentCommandHandlers.js of phoenix as
+ * "<project> — <file or app name>". Used only until the tab reports its project with 'set-tab-info'.
+ */
+function projectNameFromWindowTitle(title) {
+    if (!title) {
+        return null;
+    }
+    let text = title.replace(/^•\s*/, '').replace(/^\[Read Only\] - /, '');
+    const dash = text.search(/ [—-] /);
+    if (dash > 0) {
+        text = text.slice(0, dash);
+    }
+    return text.trim() || null;
+}
+
+/**
+ * One tab: a Phoenix instance in a view. It has the few members of a BrowserWindow that the label registry of
+ * main-window-ipc.js uses (webContents, isDestroyed, close, on('closed')), so a tab is registered as a window is.
+ */
+class Tab {
+    constructor(host, label, view, projectPath) {
+        this.host = host;
+        this.label = label;
+        this.view = view;
+        this.webContents = view.webContents;
+        this.webContentsId = view.webContents.id;
+        this.projectPath = projectPath || null;
+        this.projectName = projectPath ? path.basename(projectPath) : null;
+        this.windowTitle = '';
+        this.hasCloseHandler = false;
+        // reported by Phoenix with 'set-tab-info'
+        this.hasUnsavedChanges = false;
+        this.destroyed = false;
+        this._closedListeners = [];
+    }
+
+    get title() {
+        return this.projectName || projectNameFromWindowTitle(this.windowTitle) || productName;
+    }
+
+    isDestroyed() {
+        return this.destroyed;
+    }
+
+    /** Asks the tab to close, as the close button of a window does. */
+    close() {
+        requestCloseTab(this);
+    }
+
+    on(eventName, listener) {
+        if (eventName === 'closed') {
+            this._closedListeners.push(listener);
+        }
+        return this;
+    }
+}
+
+/**
+ * @typedef {Object} Host
+ * @property {BrowserWindow} win
+ * @property {Tab[]} tabs in strip order
+ * @property {Tab|null} active
+ * @property {boolean} stripReady
+ * @property {number} closingAskedAt 0, or when a tab was last asked to close as part of closing the window
+ */
+
+function tabOf(webContents) {
+    return (webContents && tabsByWebContentsId.get(webContents.id)) || null;
+}
+
+function hostOfStrip(webContents) {
+    for (const host of hosts) {
+        if (!host.win.isDestroyed() && host.win.webContents === webContents) {
+            return host;
+        }
+    }
+    return null;
+}
+
+function allTabs() {
+    const tabs = [];
+    for (const host of hosts) {
+        tabs.push(...host.tabs);
+    }
+    return tabs;
+}
+
+function isHostWindow(win) {
+    for (const host of hosts) {
+        if (host.win === win) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** The strip is STRIP_HEIGHT at zoom 1 and grows and shrinks with the zoom of Phoenix (see applyZoom). */
+function stripHeightOf(host) {
+    return Math.round(STRIP_HEIGHT * (host.zoom || 1));
+}
+
+/**
+ * Phoenix zooms its own page (View > Zoom). The strip follows the zoom of the active tab, so that the strip
+ * and the app below it keep the proportions of the design at every zoom.
+ */
+function applyZoom(host) {
+    if (host.win.isDestroyed()) {
+        return;
+    }
+    const wanted = host.active && host.active.zoomFactor;
+    const zoom = Math.min(3, Math.max(0.3, Number(wanted) || host.zoom || 1));
+    if (zoom === host.zoom) {
+        return;
+    }
+    host.zoom = zoom;
+    host.win.webContents.setZoomFactor(zoom);
+    const stripHeight = stripHeightOf(host);
+    if (process.platform === 'win32' && captionMode() === 'overlay') {
+        host.win.setTitleBarOverlay({ color: STRIP_BG, symbolColor: CAPTION_SYMBOL_COLOR, height: stripHeight });
+    } else if (process.platform === 'darwin') {
+        host.win.setWindowButtonPosition({ x: Math.round(13 * zoom), y: Math.round((stripHeight - 12) / 2) });
+    }
+    layout(host);
+}
+
+/** To be called when Phoenix in a tab set its zoom. */
+function setTabZoom(tab, zoomFactor) {
+    tab.zoomFactor = zoomFactor;
+    if (tab.host.active === tab) {
+        applyZoom(tab.host);
+    }
+}
+
+function layout(host) {
+    if (host.win.isDestroyed()) {
+        return;
+    }
+    let [width, height] = host.win.getContentSize();
+    // The size the strip page reported is what is on screen. On Linux (Wayland) getContentSize() can still
+    // give the size from before a maximize when the resize event arrives, which left the tab smaller than
+    // the window.
+    if (host.pageSize && host.pageSize.zoom === (host.zoom || 1)) {
+        const pageWidth = Math.round(host.pageSize.width * host.pageSize.zoom);
+        const pageHeight = Math.round(host.pageSize.height * host.pageSize.zoom);
+        // a pixel or two of difference is rounding at a zoom, more means getContentSize() is out of date
+        if (Math.abs(pageWidth - width) > 2 || Math.abs(pageHeight - height) > 2) {
+            width = pageWidth;
+            height = pageHeight;
+        }
+    }
+    const stripHeight = stripHeightOf(host);
+    const bounds = { x: 0, y: stripHeight, width, height: Math.max(0, height - stripHeight) };
+    for (const tab of host.tabs) {
+        tab.view.setBounds(bounds);
+    }
+}
+
+function sendState(host) {
+    if (host.win.isDestroyed() || !host.stripReady) {
+        return;
+    }
+    host.win.webContents.send('tab-strip-state', {
+        tabs: host.tabs.map(tab => ({
+            id: tab.label,
+            title: tab.title,
+            tooltip: tab.projectPath || tab.title,
+            active: tab === host.active,
+            // unsaved changes: the strip draws a dot in place of the close button
+            dirty: tab.hasUnsavedChanges
+        })),
+        platform: process.platform,
+        captionMode: captionMode(),
+        fullscreen: host.win.isFullScreen(),
+        maximized: host.win.isMaximized()
+    });
+}
+
+function setWindowTitleFromActiveTab(host) {
+    if (host.win.isDestroyed()) {
+        return;
+    }
+    const tab = host.active;
+    host.win.setTitle((tab && (tab.windowTitle || tab.title)) || productName);
+}
+
+function activate(host, tab) {
+    if (tab.destroyed || tab.host !== host) {
+        return;
+    }
+    host.active = tab;
+    for (const other of host.tabs) {
+        other.view.setVisible(other === tab);
+    }
+    setWindowTitleFromActiveTab(host);
+    applyZoom(host);
+    if (host.win.isFocused()) {
+        tab.webContents.focus();
+    }
+    sendState(host);
+}
+
+/**
+ * @param {Host} host
+ * @param {string|number} which 'next', 'previous' (both wrap around) or the position in the strip from 0
+ */
+function activateRelative(host, which) {
+    const count = host.tabs.length;
+    if (!count) {
+        return;
+    }
+    const current = Math.max(0, host.tabs.indexOf(host.active));
+    let index;
+    if (which === 'next') {
+        index = (current + 1) % count;
+    } else if (which === 'previous') {
+        index = (current - 1 + count) % count;
+    } else if (Number.isInteger(which) && which >= 0 && which < count) {
+        index = which;
+    } else {
+        return;
+    }
+    cancelWindowClose(host);
+    activate(host, host.tabs[index]);
+    host.tabs[index].webContents.focus();
+}
+
+function focusTab(tab) {
+    const win = tab.host.win;
+    if (win.isDestroyed()) {
+        return;
+    }
+    activate(tab.host, tab);
+    if (win.isMinimized()) {
+        win.restore();
+    }
+    win.moveTop();
+    win.show();
+    win.focus();
+    tab.webContents.focus();
+}
+
+function hostWindowOptions(bounds) {
+    const options = {
+        width: DEFAULTS.width,
+        height: DEFAULTS.height,
+        ...bounds,
+        minWidth: DEFAULTS.minWidth,
+        minHeight: DEFAULTS.minHeight,
+        title: productName,
+        backgroundColor: STRIP_BG,
+        // macOS: the click that activates an inactive window also reaches the page, as in the Tauri app.
+        acceptFirstMouse: true,
+        webPreferences: {
+            preload: path.join(__dirname, 'tab-strip', 'strip-preload.js'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            // Background tabs must keep working (AI tasks, terminals, live preview, tests). With throttling on, a
+            // tab hidden for a minute gets one timer tick a minute. The setting is per window, not per view.
+            backgroundThrottling: false
+        },
+        icon: app.isPackaged
+            ? path.join(process.resourcesPath, 'icon.png')
+            : path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png')
+    };
+    const mode = captionMode();
+    if (mode === 'drawn') {
+        options.frame = false;
+    } else {
+        options.titleBarStyle = 'hidden';
+        if (mode === 'overlay') {
+            options.titleBarOverlay = { color: STRIP_BG, symbolColor: CAPTION_SYMBOL_COLOR, height: STRIP_HEIGHT };
+        } else {
+            // centres the 12px lights in the strip, 13px from the left as in the design
+            options.trafficLightPosition = { x: 13, y: Math.round((STRIP_HEIGHT - 12) / 2) };
+        }
+    }
+    return options;
+}
+
+/**
+ * Creates a project window without tabs. The caller adds the first tab.
+ * @param {Object} [bounds] x, y, width, height
+ * @return {Host}
+ */
+function createHost(bounds) {
+    const win = new BrowserWindow(hostWindowOptions(bounds));
+    /** @type {Host} */
+    const host = { win, tabs: [], active: null, stripReady: false, closingAskedAt: 0 };
+    hosts.add(host);
+    lastFocusedHost = host;
+
+    win.loadFile(path.join(__dirname, 'tab-strip', 'strip.html'));
+    win.webContents.on('did-finish-load', () => {
+        host.stripReady = true;
+        // a zoom that was set while the strip was loading
+        win.webContents.setZoomFactor(host.zoom || 1);
+        sendState(host);
+    });
+    // the strip never navigates and never opens windows
+    win.webContents.on('will-navigate', event => event.preventDefault());
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+
+    win.on('resize', () => layout(host));
+    for (const eventName of ['maximize', 'unmaximize', 'restore', 'show', 'enter-full-screen', 'leave-full-screen']) {
+        win.on(eventName, () => layout(host));
+    }
+    for (const eventName of ['enter-full-screen', 'leave-full-screen', 'maximize', 'unmaximize']) {
+        win.on(eventName, () => {
+            layout(host);
+            sendState(host);
+        });
+    }
+    win.on('focus', () => {
+        lastFocusedHost = host;
+        // the strip does not keep the keyboard
+        if (host.active && !host.active.destroyed) {
+            host.active.webContents.focus();
+        }
+    });
+    win.on('close', (event) => {
+        if (host.tabs.length === 0) {
+            return;
+        }
+        // The window goes away with its last tab. Each tab is asked, so that it can prompt for unsaved changes.
+        event.preventDefault();
+        askNextTabToClose(host);
+    });
+    win.on('closed', () => {
+        hosts.delete(host);
+        if (lastFocusedHost === host) {
+            lastFocusedHost = hosts.values().next().value || null;
+        }
+        // Not expected with tabs left, the close handler above holds the window. Covers a destroyed window.
+        for (const tab of [...host.tabs]) {
+            destroyTab(tab);
+        }
+    });
+    return host;
+}
+
+function phoenixUrlForProject(projectPath) {
+    const url = new URL(phoenixLoadURL);
+    if (projectPath) {
+        // Phoenix reads this as its command line: [executable, folder to open]
+        url.searchParams.set(CLI_ARGS_QUERY_PARAM, encodeURIComponent(JSON.stringify(['phoenix', projectPath])));
+    }
+    return url.href;
+}
+
+function projectPathFromPhoenixUrl(url) {
+    try {
+        const value = new URL(url).searchParams.get(CLI_ARGS_QUERY_PARAM);
+        const args = value && JSON.parse(decodeURIComponent(value));
+        return (Array.isArray(args) && typeof args[1] === 'string' && args[1]) || null;
+    } catch (err) {
+        return null;
+    }
+}
+
+/**
+ * true if the url is the Phoenix editor itself and not another page of the app (the test runner, a page an
+ * extension opens). Only the editor goes in a tab.
+ */
+function isPhoenixEditorUrl(url) {
+    try {
+        const target = new URL(url), editor = new URL(phoenixLoadURL);
+        const editorPath = editor.pathname.replace(/index\.html$/, '');
+        const targetPath = target.pathname.replace(/index\.html$/, '');
+        return target.origin === editor.origin && target.protocol === editor.protocol && targetPath === editorPath;
+    } catch (err) {
+        return false;
+    }
+}
+
+/**
+ * Adds a tab to a project window and starts loading Phoenix in it.
+ * @param {Host} host
+ * @param {Object} options
+ * @param {string} [options.url] the Phoenix url to load. Default: the editor, with projectPath if given.
+ * @param {string} [options.projectPath] platform path of the folder to open
+ * @param {string} [options.label] 'main' for the first tab of the app, else the next free 'phcode-N'
+ * @param {boolean} [options.activate=true]
+ * @return {Tab}
+ */
+function addTab(host, options = {}) {
+    const { registerWindow, getNextPhoenixWindowLabel } = windowIpc();
+    const label = options.label || getNextPhoenixWindowLabel();
+    const url = options.url || phoenixUrlForProject(options.projectPath);
+    const view = new WebContentsView({
+        webPreferences: {
+            preload: path.join(__dirname, 'preload.js'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            backgroundThrottling: false
+        }
+    });
+    view.setBackgroundColor(TAB_BG);
+    const tab = new Tab(host, label, view, options.projectPath || projectPathFromPhoenixUrl(url));
+    tabsByWebContentsId.set(tab.webContentsId, tab);
+    host.tabs.push(tab);
+    registerWindow(tab, label);
+
+    // A view that is gone without us closing it (not expected) must not stay in the strip.
+    view.webContents.once('destroyed', () => destroyTab(tab));
+
+    view.setVisible(false);
+    host.win.contentView.addChildView(view);
+    layout(host);
+    view.webContents.loadURL(url);
+    if (options.activate !== false || !host.active) {
+        activate(host, tab);
+    } else {
+        sendState(host);
+    }
+    return tab;
+}
+
+/**
+ * Moves a tab with its running Phoenix instance to another project window. The window it leaves closes if
+ * that was its last tab.
+ * @param {Tab} tab
+ * @param {Host} target
+ */
+function moveTabToHost(tab, target) {
+    const from = tab.host;
+    if (tab.destroyed || from === target || target.win.isDestroyed()) {
+        return;
+    }
+    const index = from.tabs.indexOf(tab);
+    from.tabs.splice(index, 1);
+    from.win.contentView.removeChildView(tab.view);
+    cancelWindowClose(from);
+    if (from.active === tab) {
+        from.active = null;
+    }
+
+    tab.host = target;
+    target.tabs.push(tab);
+    target.win.contentView.addChildView(tab.view);
+    layout(target);
+    activate(target, tab);
+    target.win.focus();
+    tab.webContents.focus();
+
+    if (from.tabs.length === 0) {
+        // no tab is left to ask, see the 'close' handler of the window
+        from.win.destroy();
+    } else if (!from.active) {
+        activate(from, from.tabs[Math.min(index, from.tabs.length - 1)]);
+    } else {
+        sendState(from);
+    }
+}
+
+/**
+ * Moves a tab to a new project window, which opens a little off the window the tab leaves.
+ * @param {Tab} tab
+ * @return {Host|null} the new window, or null if the tab is the only one of its window
+ */
+function moveTabToNewWindow(tab) {
+    const from = tab.host;
+    if (tab.destroyed || from.tabs.length < 2) {
+        return null;
+    }
+    const bounds = from.win.getNormalBounds();
+    const target = createHost({ x: bounds.x + 40, y: bounds.y + 40, width: bounds.width, height: bounds.height });
+    moveTabToHost(tab, target);
+    return target;
+}
+
+/**
+ * Removes the tab and its Phoenix instance without asking it. The window closes with its last tab.
+ */
+function destroyTab(tab) {
+    if (tab.destroyed) {
+        return;
+    }
+    tab.destroyed = true;
+    const host = tab.host;
+    const index = host.tabs.indexOf(tab);
+    host.tabs.splice(index, 1);
+    tabsByWebContentsId.delete(tab.webContentsId);
+    if (!host.win.isDestroyed()) {
+        host.win.contentView.removeChildView(tab.view);
+    }
+    if (!tab.webContents.isDestroyed()) {
+        // a window does this for its page, a view does not
+        tab.webContents.close();
+    }
+    const wasClosingWindow = host.closingAskedAt &&
+        (Date.now() - host.closingAskedAt) < WINDOW_CLOSE_ANSWER_MAX_WAIT_MS;
+    host.closingAskedAt = 0;
+
+    if (host.tabs.length === 0) {
+        if (!host.win.isDestroyed()) {
+            host.win.destroy();
+        }
+    } else {
+        if (host.active === tab) {
+            host.active = null;
+            activate(host, host.tabs[Math.min(index, host.tabs.length - 1)]);
+        } else {
+            sendState(host);
+        }
+        if (wasClosingWindow) {
+            askNextTabToClose(host);
+        }
+    }
+    // last: the label registry starts the app shutdown when its last entry goes
+    for (const listener of tab._closedListeners) {
+        listener();
+    }
+}
+
+/**
+ * Closes a tab the way a window is closed: Phoenix is asked first if it registered a close handler, and it
+ * answers with allow-close (or quits the app if it is the last instance).
+ */
+function requestCloseTab(tab) {
+    if (tab.destroyed) {
+        return;
+    }
+    if (tab.hasCloseHandler && !tab.webContents.isDestroyed() && !tab.webContents.isCrashed()) {
+        if (tab.hasUnsavedChanges && tab.host && tab.host.active !== tab) {
+            // shown, so that its unsaved changes prompt can be seen
+            activate(tab.host, tab);
+        }
+        tab.webContents.send('close-requested');
+        return;
+    }
+    destroyTab(tab);
+}
+
+function askNextTabToClose(host) {
+    // Tabs with unsaved changes first: if the user cancels in the prompt of one, no tab was closed yet.
+    const tab = host.tabs.find(candidate => candidate.hasUnsavedChanges) || host.active || host.tabs[0];
+    if (!tab) {
+        return;
+    }
+    // shown, so that its unsaved changes prompt can be seen
+    activate(host, tab);
+    host.closingAskedAt = Date.now();
+    requestCloseTab(tab);
+}
+
+function cancelWindowClose(host) {
+    host.closingAskedAt = 0;
+}
+
+/**
+ * @param {string} projectPath
+ * @param {Tab} [exceptTab] a tab to leave out, Eg. the one that asks
+ */
+function findTabWithProject(projectPath, exceptTab) {
+    return allTabs().find(tab => tab !== exceptTab && samePath(tab.projectPath, projectPath)) || null;
+}
+
+function findTabWithProjectOfUrl(url) {
+    const projectPath = projectPathFromPhoenixUrl(url);
+    return projectPath ? findTabWithProject(projectPath) : null;
+}
+
+function availableMemoryMB() {
+    try {
+        if (process.platform === 'linux') {
+            // MemAvailable counts the cache the kernel gives back on demand. "Free" is always low in Linux.
+            const match = /^MemAvailable:\s+(\d+) kB/m.exec(fs.readFileSync('/proc/meminfo', 'utf8'));
+            if (match) {
+                return Number(match[1]) / 1024;
+            }
+        } else if (process.platform === 'darwin') {
+            // as in Linux, free alone is always low: add what macOS gives back on demand
+            const out = execFileSync('vm_stat', { encoding: 'utf8' });
+            const pageSize = Number((/page size of (\d+) bytes/.exec(out) || [])[1]) || 4096;
+            let pages = 0;
+            for (const name of ['Pages free', 'Pages inactive', 'Pages speculative', 'Pages purgeable']) {
+                const match = new RegExp(`^${name}:\\s+(\\d+)`, 'm').exec(out);
+                pages += match ? Number(match[1]) : 0;
+            }
+            return pages * pageSize / 1048576;
+        }
+    } catch (err) {
+        console.error('Could not read the available memory:', err);
+    }
+    return os.freemem() / 1048576;
+}
+
+/**
+ * The tab limit: a few tabs always open, more only while the machine has free memory, never more than the
+ * label registry allows. Shows the message to the user if the tab should not open.
+ * @return {Promise<boolean>} true if one more tab can open
+ */
+async function canOpenOneMoreTab(host) {
+    const { hasFreePhoenixWindowLabel } = windowIpc();
+    if (!hasFreePhoenixWindowLabel()) {
+        await dialog.showMessageBox(host.win, {
+            type: 'warning', title: productName, message: STRINGS.MAX_TABS_TITLE, detail: STRINGS.MAX_TABS_MESSAGE
+        });
+        return false;
+    }
+    if (allTabs().length < TABS_WITHOUT_MEMORY_CHECK || availableMemoryMB() >= FREE_MEMORY_NEEDED_FOR_TAB_MB) {
+        return true;
+    }
+    const answer = await dialog.showMessageBox(host.win, {
+        type: 'warning', title: productName, message: STRINGS.LOW_MEMORY_TITLE, detail: STRINGS.LOW_MEMORY_MESSAGE,
+        buttons: [STRINGS.CANCEL, STRINGS.OPEN_ANYWAY], defaultId: 0, cancelId: 0
+    });
+    return answer.response === 1;
+}
+
+/**
+ * Opens a folder in a new tab of the window, or shows the tab that already has it. A project is open in one
+ * tab at most.
+ * @return {Promise<Tab|null>} null if the tab limit said no
+ */
+async function openProjectInTab(host, projectPath) {
+    const existing = projectPath && findTabWithProject(projectPath);
+    if (existing) {
+        focusTab(existing);
+        return existing;
+    }
+    if (!(await canOpenOneMoreTab(host))) {
+        return null;
+    }
+    return addTab(host, { projectPath });
+}
+
+/**
+ * Opens a folder in a new project window, or shows the tab that already has it.
+ * @param {Host} fromHost the window the request came from; the new window opens a little off it
+ * @param {string} projectPath
+ * @param {boolean} [allowDuplicate] open the window even if a tab has the folder open. For the default
+ * project, which File > New Window opens every time.
+ * @return {Promise<Tab|null>} null if the tab limit said no
+ */
+async function openProjectInNewWindow(fromHost, projectPath, allowDuplicate) {
+    const existing = !allowDuplicate && projectPath && findTabWithProject(projectPath);
+    if (existing) {
+        focusTab(existing);
+        return existing;
+    }
+    if (!(await canOpenOneMoreTab(fromHost))) {
+        return null;
+    }
+    const from = fromHost.win.getNormalBounds();
+    const host = createHost({ x: from.x + 40, y: from.y + 40, width: from.width, height: from.height });
+    return addTab(host, { projectPath });
+}
+
+// The folder of the default project, as Phoenix reported it with 'set-tab-info'. Not known until the first
+// Phoenix instance has loaded.
+let defaultProjectPath = null;
+
+function setDefaultProjectPath(projectPath) {
+    defaultProjectPath = projectPath || null;
+}
+
+/**
+ * The + button of the strip: a new tab with the default project. No folder dialog. The default project can
+ * be open in any number of tabs, so this always adds a tab.
+ * @return {Promise<Tab|null>} null if the tab limit said no
+ */
+async function openDefaultProjectInTab(host) {
+    if (!(await canOpenOneMoreTab(host))) {
+        return null;
+    }
+    return addTab(host, { projectPath: defaultProjectPath });
+}
+
+async function pickFolderAndOpenInTab(host) {
+    const result = await dialog.showOpenDialog(host.win, {
+        title: STRINGS.OPEN_PROJECT_TITLE,
+        properties: ['openDirectory', 'createDirectory']
+    });
+    if (result.canceled || !result.filePaths.length) {
+        return;
+    }
+    await openProjectInTab(host, result.filePaths[0]);
+}
+
+function showTabContextMenu(host, tab) {
+    const index = host.tabs.indexOf(tab);
+    const others = host.tabs.filter(other => other !== tab);
+    const toRight = host.tabs.slice(index + 1);
+    Menu.buildFromTemplate([
+        { label: STRINGS.CLOSE_TAB, click: () => requestCloseTab(tab) },
+        { label: STRINGS.CLOSE_OTHER_TABS, enabled: others.length > 0, click: () => others.forEach(requestCloseTab) },
+        {
+            label: STRINGS.CLOSE_TABS_TO_RIGHT, enabled: toRight.length > 0,
+            click: () => toRight.forEach(requestCloseTab)
+        },
+        { type: 'separator' },
+        // moving the only tab of a window to a new window would change nothing
+        { label: STRINGS.MOVE_TAB_TO_NEW_WINDOW, enabled: host.tabs.length > 1, click: () => moveTabToNewWindow(tab) },
+        ...Array.from(hosts).filter(other => other !== host && !other.win.isDestroyed()).map(other => ({
+            label: STRINGS.MOVE_TAB_TO_WINDOW.replace('{0}', (other.active && other.active.title) || other.win.getTitle()),
+            click: () => moveTabToHost(tab, other)
+        }))
+    ]).popup({ window: host.win });
+}
+
+function showAllTabsMenu(host, position) {
+    Menu.buildFromTemplate(host.tabs.map(tab => ({
+        label: tab.hasUnsavedChanges ? '\u25cf ' + tab.title : tab.title,
+        type: 'checkbox',
+        checked: tab === host.active,
+        click: () => activate(host, tab)
+    }))).popup({ window: host.win, ...position });
+}
+
+/**
+ * The calls of the strip page. Each one checks that the sender is the strip of a project window.
+ */
+function registerStripIpcHandlers() {
+    function stripHost(event) {
+        const host = hostOfStrip(event.sender);
+        if (!host) {
+            throw new Error('Blocked tab strip IPC from a page that is not a tab strip');
+        }
+        // the user is doing something else in the window, a window close that waits on a prompt is over
+        cancelWindowClose(host);
+        return host;
+    }
+    function stripTab(host, id) {
+        return host.tabs.find(tab => tab.label === id) || null;
+    }
+    function refocusActiveTab(host) {
+        if (host.active && !host.win.isDestroyed() && host.win.isFocused()) {
+            host.active.webContents.focus();
+        }
+    }
+
+    ipcMain.on('tab-strip-activate', (event, id) => {
+        const host = stripHost(event);
+        const tab = stripTab(host, id);
+        if (tab) {
+            activate(host, tab);
+        }
+        refocusActiveTab(host);
+    });
+    ipcMain.on('tab-strip-close', (event, id) => {
+        const host = stripHost(event);
+        const tab = stripTab(host, id);
+        if (tab) {
+            requestCloseTab(tab);
+        }
+        refocusActiveTab(host);
+    });
+    ipcMain.on('tab-strip-add', (event) => {
+        const host = stripHost(event);
+        openDefaultProjectInTab(host).catch(err => console.error('Could not open a project tab:', err));
+    });
+    ipcMain.on('tab-strip-reorder', (event, ids) => {
+        const host = stripHost(event);
+        if (!Array.isArray(ids)) {
+            return;
+        }
+        const position = tab => {
+            const index = ids.indexOf(tab.label);
+            return index === -1 ? ids.length : index;
+        };
+        host.tabs.sort((a, b) => position(a) - position(b));
+        sendState(host);
+        refocusActiveTab(host);
+    });
+    ipcMain.on('tab-strip-context-menu', (event, id) => {
+        const host = stripHost(event);
+        const tab = stripTab(host, id);
+        if (tab) {
+            showTabContextMenu(host, tab);
+        }
+    });
+    ipcMain.on('tab-strip-all-tabs-menu', (event, position) => {
+        const host = stripHost(event);
+        const at = position && Number.isFinite(position.x) && Number.isFinite(position.y)
+            ? { x: Math.round(position.x), y: Math.round(position.y) }
+            : {};
+        showAllTabsMenu(host, at);
+    });
+    ipcMain.on('tab-strip-size', (event, width, height) => {
+        const host = stripHost(event);
+        if (!(width > 0 && height > 0)) {
+            return;
+        }
+        host.pageSize = { width, height, zoom: event.sender.getZoomFactor() };
+        layout(host);
+    });
+    ipcMain.on('tab-strip-window', (event, action) => {
+        const win = stripHost(event).win;
+        if (action === 'minimize') {
+            win.minimize();
+        } else if (action === 'maximize') {
+            if (win.isMaximized()) {
+                win.unmaximize();
+            } else {
+                win.maximize();
+            }
+        } else if (action === 'close') {
+            win.close();
+        }
+    });
+}
+
+/**
+ * Creates the first project window of the app with its first tab ('main').
+ * @param {Object} windowOptions as returned by getWindowOptions() of window-state.js
+ * @return {Host}
+ */
+function createFirstWindow(windowOptions) {
+    const { _wasMaximized, minWidth, minHeight, ...bounds } = windowOptions;
+    const host = createHost(bounds);
+    if (_wasMaximized) {
+        host.win.maximize();
+    }
+    addTab(host, { label: 'main', url: phoenixLoadURL });
+    return host;
+}
+
+module.exports = {
+    isHostWindow,
+    isPhoenixEditorUrl,
+    registerStripIpcHandlers,
+    createFirstWindow,
+    createHost,
+    addTab,
+    tabOf,
+    allTabs,
+    activate,
+    activateRelative,
+    moveTabToHost,
+    moveTabToNewWindow,
+    setTabZoom,
+    focusTab,
+    requestCloseTab,
+    destroyTab,
+    cancelWindowClose,
+    openProjectInTab,
+    openProjectInNewWindow,
+    openDefaultProjectInTab,
+    setDefaultProjectPath,
+    findTabWithProject,
+    findTabWithProjectOfUrl,
+    canOpenOneMoreTab,
+    sendState,
+    setWindowTitleFromActiveTab,
+    getLastFocusedHost: () => lastFocusedHost
+};

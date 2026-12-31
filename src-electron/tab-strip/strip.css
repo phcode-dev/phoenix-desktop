@@ -1,0 +1,233 @@
+/* The project tab strip. Sizes, colours and shapes are the design's:
+   phoenix-ux-design/tabs/final-2/chrome-tabs.html with assets/project-tabs.css and assets/tokens.css.
+   Copy values from there, do not restyle. The strip is dark in the light theme too. */
+
+@font-face {
+    font-family: "SourceSansPro";
+    src: url("fonts/SourceSansPro-Regular.ttf");
+    font-weight: 400;
+}
+@font-face {
+    font-family: "SourceSansPro";
+    src: url("fonts/SourceSansPro-Semibold.ttf");
+    font-weight: 500 700;
+}
+
+:root {
+    --font-ui: "SourceSansPro", Helvetica, Arial, sans-serif;
+    /* the size of the menu text of Phoenix, so that the tabs read as part of the same window */
+    --fs-tab: 14px;
+    --sidebar-bg: #252525;
+    --text-1: #e0e0e0;
+    --text-2: #a8b0b4;
+
+    /* The height of the tab bar of Google Chrome: 34px tabs under a 7px gap. (The design mockup has 28px tabs
+       under 4px; the owner asked for Chrome's height on 2026-12-31.) */
+    --ptab-strip-h: 41px;
+    --ptab-top: 7px;
+    --ptab-strip-bg: #111111;
+    --ptab-divider: rgba(255, 255, 255, 0.14);
+    --ptab-active-fill: var(--sidebar-bg);
+    --ptab-hover: rgba(255, 255, 255, 0.06);
+    --ptab-wing: 14px;
+    --ptab-width: 180px;
+    --ptab-min-width: 66px;
+}
+
+* { box-sizing: border-box; }
+html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: var(--ptab-strip-bg);
+    user-select: none;
+    cursor: default;
+}
+
+.ptabs {
+    --wing: var(--ptab-wing);
+    --strip-h: var(--ptab-strip-h);
+    --fill: var(--ptab-active-fill);
+    display: flex;
+    align-items: flex-end;
+    height: var(--strip-h);
+    /* With a window controls overlay (Windows, or Linux on request) the strip ends where the buttons start. */
+    width: env(titlebar-area-width, 100%);
+    margin-left: env(titlebar-area-x, 0px);
+    padding-top: var(--ptab-top);
+    padding-left: 8px;
+    box-sizing: border-box;
+    background: var(--ptab-strip-bg);
+    font-family: var(--font-ui);
+    overflow: hidden;
+    /* The strip is the title bar: its free area moves the window. Nothing in a drag area gets pointer events,
+       so every tab and button below opts out. */
+    app-region: drag;
+}
+
+/* + follows the last tab. The list takes the room its tabs need and shrinks when they fill the strip.
+   When the tabs are at their minimum width the list scrolls sideways. The side padding (taken back by the
+   margin) keeps the wings of the first and the last tab inside the scrolling box. */
+.ptabs-list {
+    display: flex;
+    align-items: flex-end;
+    flex: 0 1 auto;
+    min-width: 0;
+    height: 100%;
+    padding: 0 var(--wing);
+    margin: 0 calc(var(--wing) * -1);
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+}
+.ptabs-list::-webkit-scrollbar { display: none; }
+
+/* +, and the list of all tabs: a small rounded chip centred on the tab labels. */
+.ptab-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    align-self: center;
+    width: 24px;
+    height: 24px;
+    margin: 0 4px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    app-region: no-drag;
+}
+.ptab-btn:hover { background-color: var(--ptab-hover); color: var(--text-1); }
+.ptab-btn svg { display: block; }
+.ptab-btn--add { margin-left: 8px; font-size: 17px; line-height: 1; }
+.ptab-btn--list { margin-left: 0; margin-right: 8px; }
+.ptab-btn[hidden] { display: none; }
+
+/* The free part of the strip, always there to move the window by. */
+.ptabs-drag { flex: 1 1 auto; align-self: stretch; min-width: 40px; }
+
+.ptab {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 1 auto;
+    width: var(--ptab-width);
+    max-width: var(--ptab-width);
+    min-width: var(--ptab-min-width);
+    height: calc(var(--strip-h) - var(--ptab-top));
+    padding: 0 10px 0 12px;
+    border-radius: var(--wing) var(--wing) 0 0;
+    color: var(--text-2);
+    font-size: var(--fs-tab);
+    line-height: 1;
+    background-color: transparent;
+    /* Short divider between inactive tabs, painted as a background because
+       both pseudo-elements are used by the wings. */
+    background-image: linear-gradient(to bottom, transparent 9px, var(--ptab-divider) 9px,
+        var(--ptab-divider) 25px, transparent 25px);
+    background-repeat: no-repeat;
+    background-position: right center;
+    background-size: 1px 100%;
+    app-region: no-drag;
+}
+.ptab:last-child,
+.ptab:hover,
+.ptab:has(+ .ptab:hover),
+.ptab:has(+ .ptab--active) { background-image: none; }
+.ptab:hover { background-color: var(--ptab-hover); color: var(--text-1); }
+
+.ptab--active {
+    background-color: var(--fill);
+    background-image: none;
+    color: #fff;
+    font-weight: 500;
+    z-index: 2;
+}
+.ptab--active:hover { background-color: var(--fill); color: #fff; }
+.ptab--active .ptab-icon { opacity: .9; }
+.ptab--dragging { z-index: 3; }
+
+/* The wings: concave flares at the bottom corners of the active tab. */
+.ptab--active::before,
+.ptab--active::after {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    width: var(--wing);
+    height: var(--wing);
+    background-color: var(--fill);
+    pointer-events: none;
+}
+.ptab--active::before {
+    left: calc(var(--wing) * -1);
+    -webkit-mask-image: radial-gradient(circle var(--wing) at 0 0, transparent var(--wing), #000 var(--wing));
+    mask-image: radial-gradient(circle var(--wing) at 0 0, transparent var(--wing), #000 var(--wing));
+}
+.ptab--active::after {
+    right: calc(var(--wing) * -1);
+    -webkit-mask-image: radial-gradient(circle var(--wing) at 100% 0, transparent var(--wing), #000 var(--wing));
+    mask-image: radial-gradient(circle var(--wing) at 100% 0, transparent var(--wing), #000 var(--wing));
+}
+
+.ptab-icon { flex: none; }
+.ptab-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.ptab-close {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    font-size: 14px;
+    line-height: 14px;
+    opacity: .55;
+}
+.ptab:hover .ptab-close, .ptab--active .ptab-close { opacity: .85; }
+.ptab-close:hover { opacity: 1; background-color: rgba(255, 255, 255, .12); }
+/* Unsaved changes: a dot in place of the close button. Under the pointer the tab shows the close button. */
+.ptab--dirty:not(:hover) .ptab-close { position: relative; font-size: 0; opacity: .85; }
+.ptab--dirty:not(:hover) .ptab-close::before {
+    content: "";
+    position: absolute;
+    top: 4px;
+    left: 4px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
+/* macOS: the traffic lights of the OS sit in this box (78px inset). In full screen they are hidden. */
+.win-lights { display: none; flex: none; align-self: stretch; width: 78px; margin-top: calc(var(--ptab-top) * -1); }
+.os-mac .win-lights { display: block; }
+.os-mac .ptabs { padding-left: 0; }
+.os-mac.fs .win-lights { width: 8px; }
+
+/* Windows / Linux: minimise, maximise and close at the right end of the strip, after the free drag area.
+   Drawn here only where the OS or Electron does not draw them (caption-drawn). */
+.caption { display: none; flex: none; align-self: stretch; margin-top: calc(var(--ptab-top) * -1); margin-left: auto; app-region: no-drag; }
+.caption span { width: 46px; display: flex; align-items: center; justify-content: center; color: var(--text-1); }
+.caption svg { overflow: visible; }   /* strokes on the edge of the 10px box are not cut off */
+.caption span:hover { background: rgba(255, 255, 255, .08); }
+.caption span.close:hover { background: #c42b1c; color: #fff; }
+.caption-drawn .caption { display: flex; }
+/* Linux (GNOME / Ubuntu look): same placement as Windows, but the three buttons are small round chips. */
+.os-linux .caption { align-items: center; gap: 8px; margin-top: calc(var(--ptab-top) * -1); padding: 0 10px 0 8px; }
+.os-linux .caption span,
+.os-linux .caption span.close:hover { width: 22px; height: 22px; border-radius: 50%; background: transparent; color: var(--text-1); }
+/* The round chip shows only under the pointer; at rest the icons are bare. */
+.os-linux .caption span:hover,
+.os-linux .caption span.close:hover { background: rgba(255, 255, 255, .15); }
+.os-linux .caption svg { width: 9px; height: 9px; }
