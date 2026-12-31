@@ -18,10 +18,11 @@ const { registerFsIpcHandlers, getAppDataDir } = require('./main-fs-ipc');
 const {
     registerCredIpcHandlers, portTauriCredentials, hasPendingKeychainCalls, waitForPendingKeychainCalls
 } = require('./main-cred-ipc');
-const { registerWindowIpcHandlers, registerWindow, setOnAllWindowsClosed } = require('./main-window-ipc');
+const { registerWindowIpcHandlers, setOnAllWindowsClosed } = require('./main-window-ipc');
 const { assertTrusted } = require('./ipc-security');
-const { getWindowOptions, trackWindowState, DEFAULTS } = require('./window-state');
-const { phoenixLoadURL, gaMetricsURL, version, productName } = require('./config');
+const { getWindowOptions, trackWindowState } = require('./window-state');
+const projectTabs = require('./project-tabs');
+const { gaMetricsURL, version, productName } = require('./config');
 
 // Windows: Chromium marks a window that is covered by other windows (or shown on a locked or disconnected
 // display) as hidden and stops rendering it. Linux has no such detection, and the WebView2 based Tauri app did
@@ -215,44 +216,11 @@ async function portTauriCredentialsBeforeFirstWindow(appDataDir) {
 }
 
 async function createWindow() {
-    // Get window options with restored state or defaults
-    const windowOptions = getWindowOptions();
-    const wasMaximized = windowOptions._wasMaximized;
-    delete windowOptions._wasMaximized;
-
-    const win = new BrowserWindow({
-        ...windowOptions,
-        minWidth: DEFAULTS.minWidth,
-        minHeight: DEFAULTS.minHeight,
-        // macOS: the click that activates an inactive window also reaches the page, as in the Tauri app.
-        acceptFirstMouse: true,
-        webPreferences: {
-            preload: path.join(__dirname, 'preload.js'),
-            contextIsolation: true,
-            nodeIntegration: false
-        },
-        icon: app.isPackaged
-            ? path.join(process.resourcesPath, 'icon.png')
-            : path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png')
-    });
-
+    // The app window holds project tabs (see project-tabs.js). Phoenix loads in its first tab with the label
+    // 'main' (mirrors Tauri's window labeling). The window opens with the restored size and position.
+    const host = projectTabs.createFirstWindow(getWindowOptions());
     // Track window state for persistence
-    trackWindowState(win);
-
-    // Restore maximized state after window is ready
-    if (wasMaximized) {
-        win.maximize();
-    }
-
-    // Register main window with label 'main' (mirrors Tauri's window labeling)
-    // Trust cleanup is handled by registerWindow's closed handler
-    registerWindow(win, 'main');
-
-    // uncomment line below if you want to open dev tools at app start
-    // win.webContents.openDevTools();
-
-    // Load Phoenix from configured URL
-    win.loadURL(phoenixLoadURL);
+    trackWindowState(host.win);
 }
 
 let isShuttingDown = false;
@@ -323,6 +291,7 @@ registerAppIpcHandlers();
 registerFsIpcHandlers();
 registerCredIpcHandlers();
 registerWindowIpcHandlers();
+projectTabs.registerStripIpcHandlers();
 
 // Quit when all registered Phoenix windows are closed (metrics window doesn't count)
 setOnAllWindowsClosed(() => {
@@ -338,6 +307,11 @@ setOnAllWindowsClosed(() => {
 ipcMain.handle('zoom-window', (event, scaleFactor) => {
     assertTrusted(event);
     event.sender.setZoomFactor(scaleFactor);
+    // the tab strip follows the zoom of the active tab
+    const tab = projectTabs.tabOf(event.sender);
+    if (tab) {
+        projectTabs.setTabZoom(tab, scaleFactor);
+    }
 });
 
 // In-memory storage for multi-window sync (mirrors Tauri's put_item/get_all_items)
@@ -441,8 +415,14 @@ app.on('quit-requested', (exitCode) => {
 
 function sendSingleInstanceEventToWindows(payload) {
     BrowserWindow.getAllWindows().forEach(win => {
-        if (!win.isDestroyed()) {
+        // the page of a project window is its tab strip, Phoenix is in its tabs
+        if (!win.isDestroyed() && !projectTabs.isHostWindow(win)) {
             win.webContents.send('single-instance', payload);
+        }
+    });
+    projectTabs.allTabs().forEach(tab => {
+        if (!tab.webContents.isDestroyed()) {
+            tab.webContents.send('single-instance', payload);
         }
     });
 }

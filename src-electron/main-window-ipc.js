@@ -4,12 +4,14 @@ const { cleanupWindowTrust, clearTrustOnNavigation } = require('./main-cred-ipc'
 const { isTrustedOrigin, updateTrustStatus, cleanupTrust, assertTrusted } = require('./ipc-security');
 const { DEFAULTS, trackWindowState } = require('./window-state');
 const { openUrlInWindowsBrowser } = require('./windows-browser-launcher');
+const projectTabs = require('./project-tabs');
 
 const PHOENIX_WINDOW_PREFIX = 'phcode-';
 const PHOENIX_EXTENSION_WINDOW_PREFIX = 'extn-';
 const MAX_WINDOWS = 30;
 
-// Window registry: windowLabel -> BrowserWindow
+// Window registry: windowLabel -> BrowserWindow, or a tab of a project window (see project-tabs.js). A tab has
+// the members of a window that the registry uses: webContents, isDestroyed(), close() and on('closed').
 const windowRegistry = new Map();
 // Reverse lookup: webContentsId -> windowLabel
 const webContentsToLabel = new Map();
@@ -22,6 +24,19 @@ function getNextLabel(prefix) {
         }
     }
     throw new Error(`No free window label available for prefix: ${prefix}`);
+}
+
+function getNextPhoenixWindowLabel() {
+    return getNextLabel(PHOENIX_WINDOW_PREFIX);
+}
+
+function hasFreePhoenixWindowLabel() {
+    for (let i = 1; i <= MAX_WINDOWS; i++) {
+        if (!windowRegistry.has(`${PHOENIX_WINDOW_PREFIX}${i}`)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Track close handlers per window
@@ -110,6 +125,22 @@ function registerWindowIpcHandlers() {
             }
         }
 
+        // With project tabs, a new Phoenix editor opens as a tab in the window of the caller. Other pages (the
+        // test runner, extension windows) stay windows.
+        const callerTab = projectTabs.tabOf(event.sender);
+        if (callerTab && !isExtension && projectTabs.isPhoenixEditorUrl(resolvedUrl)) {
+            // a project is open in one tab only
+            const existing = projectTabs.findTabWithProjectOfUrl(resolvedUrl);
+            if (existing) {
+                projectTabs.focusTab(existing);
+                return existing.label;
+            }
+            if (!(await projectTabs.canOpenOneMoreTab(callerTab.host))) {
+                throw new Error('The project tab limit is reached');
+            }
+            return projectTabs.addTab(callerTab.host, { url: resolvedUrl }).label;
+        }
+
         console.log(`Creating window ${label} with URL ${resolvedUrl}, isTrustedOrigin=${isTrustedOrigin(resolvedUrl)}`);
 
         const webPreferences = {
@@ -174,6 +205,11 @@ function registerWindowIpcHandlers() {
     // Close current window
     ipcMain.handle('close-window', async (event) => {
         assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (tab) {
+            projectTabs.requestCloseTab(tab);
+            return;
+        }
         const win = BrowserWindow.fromWebContents(event.sender);
         if (win) {
             win.close();
@@ -194,6 +230,11 @@ function registerWindowIpcHandlers() {
     // Focus current window and bring to front
     ipcMain.handle('focus-window', (event) => {
         assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (tab) {
+            projectTabs.focusTab(tab);
+            return;
+        }
         const win = BrowserWindow.fromWebContents(event.sender);
         if (win) {
             if (win.isMinimized()) {
@@ -264,6 +305,16 @@ function registerWindowIpcHandlers() {
     // Window title APIs
     ipcMain.handle('set-window-title', (event, title) => {
         assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (tab) {
+            // the window shows the title of its active tab
+            tab.windowTitle = String(title || '');
+            if (tab.host.active === tab) {
+                projectTabs.setWindowTitleFromActiveTab(tab.host);
+            }
+            projectTabs.sendState(tab.host);
+            return;
+        }
         const win = BrowserWindow.fromWebContents(event.sender);
         if (win) {
             win.setTitle(title);
@@ -272,6 +323,10 @@ function registerWindowIpcHandlers() {
 
     ipcMain.handle('get-window-title', (event) => {
         assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (tab) {
+            return tab.windowTitle;
+        }
         const win = BrowserWindow.fromWebContents(event.sender);
         return win ? win.getTitle() : '';
     });
@@ -362,6 +417,11 @@ function registerWindowIpcHandlers() {
     // Register close handler for current window
     ipcMain.handle('register-close-handler', (event) => {
         assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (tab) {
+            tab.hasCloseHandler = true;
+            return;
+        }
         const win = BrowserWindow.fromWebContents(event.sender);
         if (win) {
             windowCloseHandlers.set(win.webContents.id, true);
@@ -372,10 +432,118 @@ function registerWindowIpcHandlers() {
     // Allow close after handler approves
     ipcMain.handle('allow-close', (event) => {
         assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (tab) {
+            projectTabs.destroyTab(tab);
+            return;
+        }
         const win = BrowserWindow.fromWebContents(event.sender);
         if (win) {
             win.forceClose = true;
             win.close();
+        }
+    });
+
+    // The page was asked to close (close-requested) and the user cancelled, Eg. in the unsaved changes prompt.
+    // A project window that was closing stops asking its other tabs. Nothing to do for a normal window.
+    ipcMain.handle('cancel-close', (event) => {
+        assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (tab) {
+            projectTabs.cancelWindowClose(tab.host);
+        }
+    });
+
+    // Tells the shell which project a tab has open, for the tab strip and to open a project in one tab only.
+    // info: { projectPath: platform path, projectName, hasUnsavedChanges }, each one optional. Nothing to do for
+    // a normal window.
+    ipcMain.handle('set-tab-info', (event, info) => {
+        assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (!tab || !info) {
+            return;
+        }
+        if (typeof info.projectPath === 'string') {
+            tab.projectPath = info.projectPath || null;
+        }
+        if (typeof info.projectName === 'string') {
+            tab.projectName = info.projectName || null;
+        }
+        if (typeof info.hasUnsavedChanges === 'boolean') {
+            tab.hasUnsavedChanges = info.hasUnsavedChanges;
+        }
+        if (typeof info.defaultProjectPath === 'string' && info.defaultProjectPath) {
+            // what the + button of the tab strip opens
+            projectTabs.setDefaultProjectPath(info.defaultProjectPath);
+        }
+        projectTabs.sendState(tab.host);
+    });
+
+    // true if this page is a tab of a project window
+    ipcMain.handle('is-project-tab', (event) => {
+        assertTrusted(event);
+        return !!projectTabs.tabOf(event.sender);
+    });
+
+    // Opens a folder in a new project tab of the caller's window, or shows the tab that already has it.
+    // Resolves to the label of that tab, or null if the caller is not a tab or the tab limit said no.
+    ipcMain.handle('open-project-tab', async (event, projectPath) => {
+        assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (!tab || typeof projectPath !== 'string' || !projectPath) {
+            return null;
+        }
+        const opened = await projectTabs.openProjectInTab(tab.host, projectPath);
+        return opened ? opened.label : null;
+    });
+
+    // Resolves to the label of another tab, in any window, that has the folder open, or null.
+    // options.show: also show that tab.
+    ipcMain.handle('find-other-project-tab', (event, projectPath, options) => {
+        assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (!tab || typeof projectPath !== 'string' || !projectPath) {
+            return null;
+        }
+        const other = projectTabs.findTabWithProject(projectPath, tab);
+        if (other && options && options.show) {
+            projectTabs.focusTab(other);
+        }
+        return other ? other.label : null;
+    });
+
+    // Opens a folder in a new project window, or shows the tab that already has it. Resolves to the label of
+    // that tab, or null if the caller is not a tab or the tab limit said no.
+    // options.allowDuplicate: open the window even if a tab has the folder open.
+    ipcMain.handle('open-project-window', async (event, projectPath, options) => {
+        assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (!tab || typeof projectPath !== 'string' || !projectPath) {
+            return null;
+        }
+        const allowDuplicate = !!(options && options.allowDuplicate);
+        const opened = await projectTabs.openProjectInNewWindow(tab.host, projectPath, allowDuplicate);
+        return opened ? opened.label : null;
+    });
+
+    // Shows another project tab of the caller's window. which: 'next', 'previous' (both wrap around) or the
+    // position of the tab in the strip, counted from 0.
+    // A new tab with the default project, as the + button of the strip.
+    ipcMain.handle('new-project-tab', async (event) => {
+        assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (!tab) {
+            return null;
+        }
+        const opened = await projectTabs.openDefaultProjectInTab(tab.host);
+        return opened ? opened.label : null;
+    });
+
+    ipcMain.handle('activate-project-tab', (event, which) => {
+        assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (tab) {
+            projectTabs.activateRelative(tab.host, which);
         }
     });
 
@@ -400,4 +568,7 @@ function setOnAllWindowsClosed(callback) {
     onAllWindowsClosedCallback = callback;
 }
 
-module.exports = { registerWindowIpcHandlers, registerWindow, getWindowLabel, setOnAllWindowsClosed };
+module.exports = {
+    registerWindowIpcHandlers, registerWindow, getWindowLabel, setOnAllWindowsClosed,
+    getNextPhoenixWindowLabel, hasFreePhoenixWindowLabel
+};

@@ -162,6 +162,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onCloseRequested: (callback) => ipcRenderer.on('close-requested', () => callback()),
     registerCloseHandler: () => ipcRenderer.invoke('register-close-handler'),
     allowClose: () => ipcRenderer.invoke('allow-close'),
+    // the user cancelled a close that the shell asked for with onCloseRequested
+    cancelClose: () => ipcRenderer.invoke('cancel-close'),
+
+    // Project tabs (see project-tabs.js). These do nothing in a window that is not a project tab.
+    isProjectTab: () => ipcRenderer.invoke('is-project-tab'),
+    setTabInfo: (info) => ipcRenderer.invoke('set-tab-info', info),
+    openProjectTab: (projectPath) => ipcRenderer.invoke('open-project-tab', projectPath),
+    // Resolves to the label of another tab that has the folder open, or null. options: { show } also shows it.
+    findOtherProjectTab: (projectPath, options) => ipcRenderer.invoke('find-other-project-tab', projectPath, options),
+    // options: { allowDuplicate }
+    openProjectWindow: (projectPath, options) => ipcRenderer.invoke('open-project-window', projectPath, options),
+    // which: 'next', 'previous' or the position of the tab in the strip, counted from 0
+    activateProjectTab: (which) => ipcRenderer.invoke('activate-project-tab', which),
+    newProjectTab: () => ipcRenderer.invoke('new-project-tab'),
 
     // Single instance event listener (mirrors Tauri's single-instance event)
     onSingleInstance: (callback) => ipcRenderer.on('single-instance', (_event, payload) => callback(payload)),

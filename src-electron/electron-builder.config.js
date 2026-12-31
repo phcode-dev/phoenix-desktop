@@ -162,6 +162,7 @@ module.exports = {
         '!bin/**',
         '!phoenix-dist/**',
         '!installer/**',
+        '!test-tabs/**',
         '!electron-builder.config.js'
     ],
 

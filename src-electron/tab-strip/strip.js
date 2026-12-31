@@ -1,0 +1,203 @@
+/* The project tab strip page. The shell (../project-tabs.js) owns the tabs; this page draws the state it is
+   sent and reports what the user does. */
+(function () {
+    const FOLDER_ICON = '<svg class="ptab-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" ' +
+        'stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' +
+        '<path d="M2 4.2a1.2 1.2 0 0 1 1.2-1.2h2.4l1.3 1.8h4.9A1.2 1.2 0 0 1 13 6v5.8a1.2 1.2 0 0 1-1.2 1.2H3.2' +
+        'A1.2 1.2 0 0 1 2 11.8z"/></svg>';
+    const DRAG_START_DISTANCE = 4;
+
+    const list = document.querySelector(".ptabs-list");
+    const listButton = document.querySelector(".ptab-btn--list");
+    const addButton = document.querySelector(".ptab-btn--add");
+
+    let state = { tabs: [] };
+    let drag = null;
+    let justDragged = false;
+    let pendingState = null;
+
+    function updateOverflow() {
+        // the list of all tabs is offered only when some tabs are scrolled out of view
+        listButton.hidden = list.scrollWidth <= list.clientWidth + 1;
+    }
+
+    function showActiveTab() {
+        const active = list.querySelector(".ptab--active");
+        if (active) {
+            active.scrollIntoView({ block: "nearest", inline: "nearest" });
+        }
+    }
+
+    function render() {
+        const body = document.body;
+        body.classList.toggle("os-mac", state.platform === "darwin");
+        body.classList.toggle("os-win", state.platform === "win32");
+        body.classList.toggle("os-linux", state.platform === "linux");
+        body.classList.toggle("caption-drawn", state.captionMode === "drawn");
+        body.classList.toggle("fs", !!state.fullscreen);
+        list.textContent = "";
+        state.tabs.forEach(function (tab) {
+            const el = document.createElement("div");
+            el.className = "ptab" + (tab.active ? " ptab--active" : "") + (tab.dirty ? " ptab--dirty" : "");
+            el.dataset.id = tab.id;
+            el.title = tab.tooltip || tab.title;
+            el.innerHTML = FOLDER_ICON + '<span class="ptab-label"></span>' +
+                '<button class="ptab-close" tabindex="-1">&times;</button>';
+            el.querySelector(".ptab-label").textContent = tab.title;
+            list.appendChild(el);
+        });
+        updateOverflow();
+        showActiveTab();
+    }
+
+    window.tabStrip.onState(function (newState) {
+        if (drag && drag.moved) {
+            // do not rebuild the tabs under the pointer, the order is sent when the drag ends
+            pendingState = newState;
+            return;
+        }
+        state = newState;
+        render();
+    });
+
+    // Reorder: the tab follows the pointer and swaps places with a neighbour when it passes its middle.
+    document.addEventListener("pointerdown", function (event) {
+        if (event.button !== 0 || event.target.closest("button")) {
+            return;
+        }
+        const tab = event.target.closest(".ptab");
+        if (tab) {
+            drag = { tab: tab, startX: event.clientX, pointerId: event.pointerId, moved: false };
+        }
+    });
+    document.addEventListener("pointermove", function (event) {
+        if (!drag || event.pointerId !== drag.pointerId) {
+            return;
+        }
+        const tab = drag.tab;
+        if (!drag.moved) {
+            if (Math.abs(event.clientX - drag.startX) < DRAG_START_DISTANCE) {
+                return;
+            }
+            drag.moved = true;
+            window.tabStrip.activate(tab.dataset.id);
+            tab.setPointerCapture(drag.pointerId);
+            tab.classList.add("ptab--dragging");
+        }
+        for (;;) {
+            const centre = tab.offsetLeft + (event.clientX - drag.startX) + tab.offsetWidth / 2;
+            const next = tab.nextElementSibling, previous = tab.previousElementSibling, was = tab.offsetLeft;
+            let other = null;
+            if (next && centre > next.offsetLeft + next.offsetWidth / 2) {
+                other = next;
+            } else if (previous && centre < previous.offsetLeft + previous.offsetWidth / 2) {
+                other = previous;
+            }
+            if (!other) {
+                break;
+            }
+            list.insertBefore(tab, other === next ? next.nextElementSibling : previous);
+            drag.startX += tab.offsetLeft - was;
+        }
+        tab.style.transform = "translateX(" + (event.clientX - drag.startX) + "px)";
+    });
+    function endDrag(event) {
+        if (!drag || event.pointerId !== drag.pointerId) {
+            return;
+        }
+        const ended = drag;
+        drag = null;
+        if (!ended.moved) {
+            return;
+        }
+        ended.tab.style.transform = "";
+        ended.tab.classList.remove("ptab--dragging");
+        // the click that follows the pointerup of a drag is not a click on the tab
+        justDragged = true;
+        setTimeout(function () { justDragged = false; }, 0);
+        pendingState = null;
+        window.tabStrip.reorder(Array.from(list.children).map(function (el) { return el.dataset.id; }));
+    }
+    document.addEventListener("pointerup", endDrag);
+    document.addEventListener("pointercancel", endDrag);
+
+    document.addEventListener("click", function (event) {
+        if (justDragged) {
+            return;
+        }
+        const caption = event.target.closest(".caption span");
+        if (caption) {
+            window.tabStrip.windowAction(caption.dataset.action);
+            return;
+        }
+        if (event.target.closest(".ptab-btn--add")) {
+            window.tabStrip.add();
+            return;
+        }
+        if (event.target.closest(".ptab-btn--list")) {
+            const box = listButton.getBoundingClientRect();
+            window.tabStrip.showAllTabsMenu({ x: box.left, y: box.bottom });
+            return;
+        }
+        const tab = event.target.closest(".ptab");
+        if (!tab) {
+            return;
+        }
+        if (event.target.closest(".ptab-close")) {
+            window.tabStrip.close(tab.dataset.id);
+        } else {
+            window.tabStrip.activate(tab.dataset.id);
+        }
+    });
+    // middle click closes a tab, as in browsers
+    document.addEventListener("auxclick", function (event) {
+        const tab = event.target.closest(".ptab");
+        if (tab && event.button === 1) {
+            window.tabStrip.close(tab.dataset.id);
+        }
+    });
+    document.addEventListener("contextmenu", function (event) {
+        event.preventDefault();
+        const tab = event.target.closest(".ptab");
+        if (tab) {
+            window.tabStrip.showContextMenu(tab.dataset.id);
+        }
+    });
+    // the mouse wheel scrolls the tabs sideways when they do not fit
+    list.addEventListener("wheel", function (event) {
+        if (list.scrollWidth > list.clientWidth) {
+            list.scrollLeft += event.deltaX || event.deltaY;
+            event.preventDefault();
+        }
+    }, { passive: false });
+    function reportSize() {
+        window.tabStrip.reportSize(window.innerWidth, window.innerHeight);
+    }
+    window.addEventListener("resize", reportSize);
+    reportSize();
+
+    // Chromium works out the drag areas again only when an app-region style changes. After a zoom of the strip
+    // (it follows the zoom of Phoenix) the window would still be moved by the areas of the old zoom, so the
+    // style is taken off the strip for a frame.
+    const strip = document.querySelector(".ptabs");
+    let dragAreaRefresh = 0;
+    function refreshDragAreas() {
+        if (dragAreaRefresh) {
+            return;
+        }
+        strip.style.appRegion = "no-drag";
+        dragAreaRefresh = requestAnimationFrame(function () {
+            dragAreaRefresh = requestAnimationFrame(function () {
+                strip.style.appRegion = "";
+                dragAreaRefresh = 0;
+            });
+        });
+    }
+    window.addEventListener("resize", refreshDragAreas);
+
+    window.addEventListener("resize", function () {
+        updateOverflow();
+        showActiveTab();
+    });
+    addButton.addEventListener("mousedown", function (event) { event.preventDefault(); });
+}());
