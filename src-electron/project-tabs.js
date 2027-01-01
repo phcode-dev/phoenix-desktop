@@ -40,6 +40,10 @@ const TABS_WITHOUT_MEMORY_CHECK = 5;
 // A loaded tab measured 0.4 GB in Linux and 0.65 GB in Windows.
 const FREE_MEMORY_NEEDED_FOR_TAB_MB = 1024;
 
+// A tab whose page crashed is loaded again, unless its last crash was less than this ago.
+const TAB_CRASH_RELOAD_MIN_GAP_MS = 30000;
+const TAB_CRASH_RELOAD_DELAY_MS = 200;
+
 // When a window is closed, its tabs are asked one after the other. A tab that shows an unsaved changes prompt
 // holds the sequence. Phoenix tells us of a cancel with 'cancel-close'. A Phoenix build that does not, leaves
 // the sequence waiting, so an answer that comes later than this is not taken as part of the window close.
@@ -116,6 +120,8 @@ class Tab {
         this.projectName = projectPath ? path.basename(projectPath) : null;
         this.windowTitle = '';
         this.hasCloseHandler = false;
+        // when its page last crashed, 0 if never
+        this.lastCrashAt = 0;
         // reported by Phoenix with 'set-tab-info'
         this.hasUnsavedChanges = false;
         this.destroyed = false;
@@ -503,6 +509,7 @@ function addTab(host, options = {}) {
 
     // A view that is gone without us closing it (not expected) must not stay in the strip.
     view.webContents.once('destroyed', () => destroyTab(tab));
+    view.webContents.on('render-process-gone', (event, details) => onTabRendererGone(tab, details));
 
     view.setVisible(false);
     host.win.contentView.addChildView(view);
@@ -567,6 +574,37 @@ function moveTabToNewWindow(tab) {
     const target = createHost({ x: bounds.x + 40, y: bounds.y + 40, width: bounds.width, height: bounds.height });
     moveTabToHost(tab, target);
     return target;
+}
+
+/**
+ * The renderer of a tab crashed or was killed. Its Phoenix instance is lost, with any unsaved changes, and
+ * the shell has stopped its node process (main-app-ipc.js). The project is loaded again in the same tab. A tab
+ * that crashes again right after is left as it is, so that a project that cannot load does not reload for
+ * ever; the user can close it.
+ */
+function onTabRendererGone(tab, details) {
+    if (tab.destroyed || (details && details.reason === 'clean-exit')) {
+        return;
+    }
+    console.error(`The page of project tab ${tab.label} is gone: ${details && details.reason}`);
+    // there is no page to ask before a close, and nothing unsaved left in it
+    tab.hasCloseHandler = false;
+    tab.hasUnsavedChanges = false;
+    const now = Date.now();
+    const crashedAgain = tab.lastCrashAt && (now - tab.lastCrashAt) < TAB_CRASH_RELOAD_MIN_GAP_MS;
+    tab.lastCrashAt = now;
+    if (tab.host) {
+        sendState(tab.host);
+    }
+    if (crashedAgain) {
+        return;
+    }
+    // not from inside this event: a reload here takes the whole app down
+    setTimeout(() => {
+        if (!tab.destroyed && !tab.webContents.isDestroyed()) {
+            tab.webContents.reload();
+        }
+    }, TAB_CRASH_RELOAD_DELAY_MS);
 }
 
 /**

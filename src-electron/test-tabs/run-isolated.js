@@ -376,6 +376,126 @@ async function runScenario() {
         return r;
     });
 
+    // tabs that the next steps open, closed again in 'a tab removed without asking'
+    const extra = [];
+    const newProjectDir = name => {
+        const dir = path.join(SCENARIO_DIR, 'project-' + name);
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, 'index.html'), `<h1>${name}</h1>`);
+        return dir;
+    };
+
+    await step('tab limits: a question above 5 tabs if memory is low, none at the hard limit', async () => {
+        if (process.platform !== 'linux') {
+            return { skipped: 'the low memory of this step is made up for Linux only' };
+        }
+        const { dialog } = require('electron');
+        const windowIpc = require('../main-window-ipc');
+        const real = { show: dialog.showMessageBox, read: fs.readFileSync, free: windowIpc.hasFreePhoenixWindowLabel };
+        const asked = [];
+        let answer = 0;
+        dialog.showMessageBox = async (win, options) => { asked.push(options.message); return { response: answer }; };
+        const lowMemory = on => {
+            fs.readFileSync = !on ? real.read :
+                (file, ...rest) => (file === '/proc/meminfo' ? 'MemAvailable:   200000 kB\n' : real.read(file, ...rest));
+        };
+        const open = async name => {
+            const tab = await projectTabs.openProjectInTab(host, newProjectDir(name));
+            if (tab) {
+                extra.push(tab);
+                await waitReady(tab);
+            }
+            return !!tab;
+        };
+        const tabs = () => projectTabs.allTabs().length;
+        const result = { tabsAtStart: tabs() };
+        try {
+            lowMemory(true);
+            while (tabs() < 5) {
+                await open('below-' + tabs());
+            }
+            result.belowFive = { tabs: tabs(), asked: asked.length };
+            answer = 0;
+            result.lowMemoryCancel = { opened: await open('cancel'), asked: asked.splice(0), tabs: tabs() };
+            answer = 1;
+            result.lowMemoryOpenAnyway = { opened: await open('anyway'), asked: asked.splice(0), tabs: tabs() };
+            lowMemory(false);
+            result.enoughMemory = { opened: await open('enough'), asked: asked.splice(0), tabs: tabs() };
+            windowIpc.hasFreePhoenixWindowLabel = () => false;
+            result.hardLimit = { opened: await open('max'), asked: asked.splice(0), tabs: tabs() };
+        } finally {
+            dialog.showMessageBox = real.show;
+            fs.readFileSync = real.read;
+            windowIpc.hasFreePhoenixWindowLabel = real.free;
+        }
+        return result;
+    });
+
+    await step('many tabs: they shrink, then scroll; the active tab is in view', async () => {
+        while (projectTabs.allTabs().filter(t => t.host === host).length < 10) {
+            const tab = await projectTabs.openProjectInTab(host, newProjectDir('many-' + extra.length));
+            extra.push(tab);
+            await waitReady(tab);
+        }
+        const mine = projectTabs.allTabs().filter(t => t.host === host);
+        const measure = () => stripJs(host, `(() => {
+            const l = document.querySelector('.ptabs-list'), lr = l.getBoundingClientRect();
+            const a = document.querySelector('.ptab--active').getBoundingClientRect();
+            const widths = Array.from(document.querySelectorAll('.ptab')).map(e => Math.round(e.getBoundingClientRect().width));
+            return { tabs: widths.length, minWidth: Math.min(...widths), maxWidth: Math.max(...widths),
+                scrolls: l.scrollWidth > l.clientWidth + 1, listButtonShown: !document.querySelector('.ptab-btn--list').hidden,
+                activeInView: a.left >= lr.left - 1 && a.right <= lr.right + 1 };
+        })()`);
+        const [w, h] = host.win.getSize();
+        const result = { windowWidth: w };
+        result.wide = await measure();
+        host.win.setSize(820, h);
+        await sleep(700);
+        projectTabs.activate(host, mine[mine.length - 1]);
+        await sleep(400);
+        result.narrowLastActive = await measure();
+        projectTabs.activate(host, mine[0]);
+        await sleep(400);
+        result.narrowFirstActive = await measure();
+        result.shot = await shot(host, '3b-many-tabs.png');
+        host.win.setSize(w, h);
+        await sleep(500);
+        return result;
+    });
+
+    await step('a tab whose page crashes: its phnode is stopped, the project loads again', async () => {
+        const tab = extra[extra.length - 1];
+        const result = { label: tab.label, project: tab.projectName, phnodeBefore: phnodeCount(), tabsBefore: projectTabs.allTabs().length };
+        tab.webContents.forcefullyCrashRenderer();
+        await waitFor(() => !tab.hasCloseHandler);
+        result.phnodeStopped = await waitFor(() => phnodeCount() === result.phnodeBefore - 1, 10000);
+        // no executeJavaScript until the new page is there: a call into the crashed page never returns
+        const reloadStart = Date.now();
+        result.loadedAgain = await waitFor(() => tab.hasCloseHandler, 90000);
+        await waitReady(tab);
+        result.readyAgainMs = Date.now() - reloadStart;
+        result.after = { phnode: phnodeCount(), tabs: projectTabs.allTabs().length, label: tab.label,
+            project: await js(tab, 'brackets.getModule("project/ProjectManager").getProjectRoot().name'), crashed: tab.webContents.isCrashed() };
+        // a second crash right after: not loaded again, and the tab closes without its page
+        tab.webContents.forcefullyCrashRenderer();
+        await waitFor(() => !tab.hasCloseHandler);
+        await sleep(4000);
+        result.secondCrash = { crashed: tab.webContents.isCrashed(), phnode: phnodeCount(), tabs: projectTabs.allTabs().length };
+        projectTabs.requestCloseTab(tab);
+        await waitFor(() => tab.destroyed);
+        extra.pop();
+        result.closed = { phnode: phnodeCount(), tabs: projectTabs.allTabs().length };
+        return result;
+    });
+
+    await step('a tab removed without asking: its phnode is stopped', async () => {
+        const before = { tabs: projectTabs.allTabs().length, phnode: phnodeCount() };
+        const removed = extra.length;
+        extra.forEach(tab => projectTabs.destroyTab(tab));
+        const stopped = await waitFor(() => phnodeCount() === before.phnode - removed, 15000);
+        return { before, removed, stopped, after: { tabs: projectTabs.allTabs().length, phnode: phnodeCount() } };
+    });
+
     await step('the strip follows the zoom of Phoenix', async () => {
         const probe = async () => ({ hostZoom: host.zoom, stripZoom: host.win.webContents.getZoomFactor(),
             tabZoom: host.active.webContents.getZoomFactor(), tabY: host.active.view.getBounds().y,

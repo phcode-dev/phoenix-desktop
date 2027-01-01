@@ -115,6 +115,28 @@ function registerAppIpcHandlers() {
         const instance = { process: childProcess, terminated: false };
         spawnedProcesses.set(instanceId, instance);
 
+        // The process belongs to the page that started it, which stops it when it closes. A page that is gone
+        // without doing that (its renderer crashed, or a project tab was removed without asking it) must not
+        // leave the process running.
+        const stopIfPageIsGone = () => {
+            if (!instance.terminated) {
+                console.log(`The page of process (instance ${instanceId}) is gone, stopping the process`);
+                try {
+                    childProcess.kill();
+                } catch (e) {
+                    // the process may have ended already
+                }
+            }
+        };
+        sender.once('destroyed', stopIfPageIsGone);
+        sender.once('render-process-gone', stopIfPageIsGone);
+        childProcess.once('close', () => {
+            if (!sender.isDestroyed()) {
+                sender.removeListener('destroyed', stopIfPageIsGone);
+                sender.removeListener('render-process-gone', stopIfPageIsGone);
+            }
+        });
+
         const rl = readline.createInterface({
             input: childProcess.stdout,
             crlfDelay: Infinity
