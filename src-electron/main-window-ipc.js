@@ -455,8 +455,8 @@ function registerWindowIpcHandlers() {
     });
 
     // Tells the shell which project a tab has open, for the tab strip and to open a project in one tab only.
-    // info: { projectPath: platform path, projectName, hasUnsavedChanges }, each one optional. Nothing to do for
-    // a normal window.
+    // info: { projectPath: platform path, projectName, hasUnsavedChanges, strings, locale }, each one
+    // optional. Nothing to do for a normal window.
     ipcMain.handle('set-tab-info', (event, info) => {
         assertTrusted(event);
         const tab = projectTabs.tabOf(event.sender);
@@ -475,6 +475,10 @@ function registerWindowIpcHandlers() {
         if (typeof info.defaultProjectPath === 'string' && info.defaultProjectPath) {
             // what the + button of the tab strip opens
             projectTabs.setDefaultProjectPath(info.defaultProjectPath);
+        }
+        if (info.strings) {
+            // the text of the tab strip and its menus, in the language of Phoenix
+            projectTabs.setStrings(info.strings, info.locale);
         }
         projectTabs.sendState(tab.host);
     });

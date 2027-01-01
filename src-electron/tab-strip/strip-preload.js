@@ -5,7 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron');
  * A tab id is the label of the Phoenix instance in that tab.
  */
 contextBridge.exposeInMainWorld('tabStrip', {
-    // state: { tabs: [{ id, title, tooltip, active }], platform, captionMode, fullscreen, maximized }
+    // state: { tabs: [{ id, title, tooltip, active, dirty }], strings, platform, captionMode, fullscreen, maximized }
     onState: (callback) => ipcRenderer.on('tab-strip-state', (_event, state) => callback(state)),
     activate: (id) => ipcRenderer.send('tab-strip-activate', id),
     close: (id) => ipcRenderer.send('tab-strip-close', id),

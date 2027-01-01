@@ -23,6 +23,7 @@ const os = require('os');
 const { execFileSync } = require('child_process');
 const { DEFAULTS } = require('./window-state');
 const { phoenixLoadURL, productName } = require('./config');
+const shellStrings = require('./shell-strings');
 
 // the height of Google Chrome's tab bar; the same value as --ptab-strip-h in tab-strip/strip.css
 const STRIP_HEIGHT = 41;
@@ -44,22 +45,10 @@ const FREE_MEMORY_NEEDED_FOR_TAB_MB = 1024;
 // the sequence waiting, so an answer that comes later than this is not taken as part of the window close.
 const WINDOW_CLOSE_ANSWER_MAX_WAIT_MS = 15000;
 
-// User visible text of the shell. The page has its own translations; these few are shown by the OS menus.
-const STRINGS = {
-    CLOSE_TAB: 'Close Tab',
-    CLOSE_OTHER_TABS: 'Close Other Tabs',
-    CLOSE_TABS_TO_RIGHT: 'Close Tabs to the Right',
-    MOVE_TAB_TO_NEW_WINDOW: 'Move Tab to New Window',
-    // {0}: the title of the window
-    MOVE_TAB_TO_WINDOW: 'Move Tab to Window "{0}"',
-    OPEN_PROJECT_TITLE: 'Open Project',
-    MAX_TABS_TITLE: 'Too many projects are open',
-    MAX_TABS_MESSAGE: 'Close a project tab to open another one.',
-    LOW_MEMORY_TITLE: 'This computer is low on memory',
-    LOW_MEMORY_MESSAGE: 'Opening one more project may slow things down. You may need to close some project tabs.',
-    OPEN_ANYWAY: 'Open Anyway',
-    CANCEL: 'Cancel'
-};
+// User visible text of the shell, in the language of Phoenix. See shell-strings.js.
+const STRINGS = shellStrings.STRINGS;
+// the texts that the tab strip page shows as tooltips
+const STRIP_PAGE_STRINGS = ['ALL_TABS', 'NEW_TAB', 'WINDOW_MINIMIZE', 'WINDOW_MAXIMIZE', 'WINDOW_CLOSE'];
 
 /** @type {Set<Host>} */
 const hosts = new Set();
@@ -254,6 +243,17 @@ function layout(host) {
     }
 }
 
+/**
+ * Takes the translated text of the shell from a Phoenix instance, and shows it in every window.
+ * @param {Object<string, string>} strings
+ * @param {string} [locale] the language of Phoenix
+ */
+function setStrings(strings, locale) {
+    if (shellStrings.setStrings(strings, locale)) {
+        hosts.forEach(sendState);
+    }
+}
+
 function sendState(host) {
     if (host.win.isDestroyed() || !host.stripReady) {
         return;
@@ -267,6 +267,7 @@ function sendState(host) {
             // unsaved changes: the strip draws a dot in place of the close button
             dirty: tab.hasUnsavedChanges
         })),
+        strings: Object.fromEntries(STRIP_PAGE_STRINGS.map(key => [key, STRINGS[key]])),
         platform: process.platform,
         captionMode: captionMode(),
         fullscreen: host.win.isFullScreen(),
@@ -907,6 +908,8 @@ function registerStripIpcHandlers() {
  * @return {Host}
  */
 function createFirstWindow(windowOptions) {
+    // the language of the last run, until Phoenix reports its own
+    shellStrings.loadSaved();
     const { _wasMaximized, minWidth, minHeight, ...bounds } = windowOptions;
     const host = createHost(bounds);
     if (_wasMaximized) {
@@ -942,6 +945,7 @@ module.exports = {
     findTabWithProjectOfUrl,
     canOpenOneMoreTab,
     sendState,
+    setStrings,
     setWindowTitleFromActiveTab,
     getLastFocusedHost: () => lastFocusedHost
 };
