@@ -8,7 +8,7 @@
     },
     "package": {
         "productName": "Phoenix Code Experimental Build",
-        "version": "26.0.1"
+        "version": "27.0.0"
     },
     "tauri": {
         "allowlist": {
