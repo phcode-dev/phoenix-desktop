@@ -146,6 +146,8 @@ class Tab {
         this.destroyed = false;
         // true from when the tab left the strip until its Phoenix has finished its close (see hideClosingTab)
         this.closingHidden = false;
+        // true once the tab was put back from a close out of sight: it is not taken out of sight again
+        this.wasPutBack = false;
         this._hiddenCloseTimer = null;
         this._hiddenAtIndex = 0;
         this._closedListeners = [];
@@ -746,14 +748,13 @@ function requestCloseTab(tab) {
         return;
     }
     if (tab.hasCloseHandler && !tab.webContents.isDestroyed() && !tab.webContents.isCrashed()) {
-        const host = tab.host;
-        if (!tab.hasUnsavedChanges && host.tabs.length > 1 && !host.closingAskedAt) {
+        if (closesOutOfSight(tab)) {
             // Nothing to ask the user: the tab goes now, and its Phoenix finishes the close out of sight.
             hideClosingTab(tab);
             tab.webContents.send('close-requested');
             return;
         }
-        if (tab.hasUnsavedChanges && tab.host && tab.host.active !== tab) {
+        if ((tab.hasUnsavedChanges || tab.wasPutBack) && tab.host && tab.host.active !== tab) {
             // shown, so that its unsaved changes prompt can be seen
             activate(tab.host, tab);
         }
@@ -762,6 +763,17 @@ function requestCloseTab(tab) {
         return;
     }
     destroyTab(tab);
+}
+
+/**
+ * Whether a close of the tab takes it out of the strip at once (see hideClosingTab): not if it has unsaved
+ * changes, is the last tab of its window, or its window is closing. And not a second time: a tab that was put
+ * back had something to show that the shell did not know of, so from then on it stays in sight while it closes.
+ * Without this it would leave and come back at every click on its close button, for as long as that lasts.
+ */
+function closesOutOfSight(tab) {
+    const host = tab.host;
+    return !tab.hasUnsavedChanges && !tab.wasPutBack && host.tabs.length > 1 && !host.closingAskedAt;
 }
 
 /**
@@ -830,6 +842,7 @@ function restoreHiddenTab(tab) {
         return;
     }
     tab.closingHidden = false;
+    tab.wasPutBack = true;
     hiddenClosingTabs.delete(tab);
     host.tabs.splice(Math.min(tab._hiddenAtIndex, host.tabs.length), 0, tab);
     host.win.contentView.addChildView(tab.view);
@@ -1290,6 +1303,7 @@ module.exports = {
     forceCloseTab,
     cancelWindowClose,
     restoreHiddenTab,
+    closesOutOfSight,
     setCloseWaitsForTest,
     openProjectInTab,
     openProjectInNewWindow,
