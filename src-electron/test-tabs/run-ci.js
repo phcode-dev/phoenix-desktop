@@ -83,14 +83,31 @@ function launch(run, dir) {
     if (LIGHT) {
         args.push('--light');
     }
+    // All that the app prints goes to log.txt. The lines of the steps are shown here as they come, so that a
+    // run can be followed while it goes; the rest (the logs of the shell and of Phoenix) would bury them.
     const log = fs.openSync(path.join(dir, 'log.txt'), 'w');
+    let pending = '';
+    const onOutput = chunk => {
+        fs.writeSync(log, chunk);
+        pending += chunk.toString();
+        const lines = pending.split('\n');
+        pending = lines.pop();
+        for (const line of lines) {
+            if (line.startsWith('[scenario]')) {
+                console.log(`      ${line.slice(0, 300)}`);
+            }
+        }
+    };
     return new Promise(resolve => {
-        const child = spawn(electron, args, { cwd: ELECTRON_DIR, stdio: ['ignore', log, log] });
+        const child = spawn(electron, args, { cwd: ELECTRON_DIR, stdio: ['ignore', 'pipe', 'pipe'] });
+        child.stdout.on('data', onOutput);
+        child.stderr.on('data', onOutput);
         const timer = setTimeout(() => {
             killTree(child);
             resolve({ timedOut: true });
         }, run.timeoutMs);
-        child.on('exit', (code, signal) => {
+        // 'close' and not 'exit': all of its output is read by then
+        child.on('close', (code, signal) => {
             clearTimeout(timer);
             resolve({ code, signal });
         });
@@ -99,6 +116,19 @@ function launch(run, dir) {
             resolve({ error: String(err) });
         });
     }).finally(() => fs.closeSync(log));
+}
+
+/** For a run that failed: the last lines the app printed, which usually say why. */
+function showEndOfLog(dir) {
+    try {
+        const lines = fs.readFileSync(path.join(dir, 'log.txt'), 'utf8').split('\n');
+        console.log(`      ---- the last lines of ${path.join(dir, 'log.txt')} ----`);
+        for (const line of lines.slice(-40)) {
+            console.log(`      | ${line.slice(0, 400)}`);
+        }
+    } catch (e) {
+        console.log(`      no log: ${e.message}`);
+    }
 }
 
 /** @returns {string[]} what is wrong with the run, empty if it passed */
@@ -197,7 +227,8 @@ async function main() {
 async function runAll() {
     const only = (arg('only') || '').split(',').filter(Boolean);
     const retries = Number(arg('retries', '1'));
-    const outRoot = arg('out') || fs.mkdtempSync(path.join(os.tmpdir(), 'phoenix-tab-checks-'));
+    // absolute: the app runs in another folder, and Electron takes no relative path for its profile
+    const outRoot = path.resolve(arg('out') || fs.mkdtempSync(path.join(os.tmpdir(), 'phoenix-tab-checks-')));
     const runs = RUNS.filter(run => !only.length || only.includes(run.name));
     console.log(`Project tab checks: ${runs.map(run => run.name).join(', ')}. Output in ${outRoot}`);
     if (!HAS_UPDATER_PAGE) {
@@ -216,6 +247,9 @@ async function runAll() {
             console.log(`${problems.length ? 'FAIL' : 'PASS'}  ${run.name}  (attempt ${attempt}, ${seconds} s)`);
             for (const problem of problems) {
                 console.log(`      ${problem}`);
+            }
+            if (problems.length) {
+                showEndOfLog(dir);
             }
             if (!problems.length) {
                 break;
