@@ -194,6 +194,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     isPackaged: () => ipcRenderer.invoke('is-packaged'),
     getExecutablePath: () => ipcRenderer.invoke('get-executable-path'),
     getInstalledAppPath: () => ipcRenderer.invoke('get-installed-app-path'),
+    // only for a Phoenix from before the updater page, see main.js
+    setUpdateScheduled: (scheduled) => ipcRenderer.invoke('set-update-scheduled', scheduled),
+    getUpdateScheduled: () => ipcRenderer.invoke('get-update-scheduled'),
 
     // For a Phoenix instance: sends a command to the updater page. 'check' (Help > Check for Updates, also
     // shows the page in this window), 'settings' with { metricsDisabled, darkTheme }, or 'updated' with

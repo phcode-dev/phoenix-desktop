@@ -453,7 +453,10 @@ async function runScenario() {
     });
 
     await step('many tabs: they shrink, then scroll; the active tab is in view', async () => {
-        while (projectTabs.allTabs().filter(t => t.host === host).length < 10) {
+        // --light (hosted CI runners have little memory): the tabs that the limit step left are enough to
+        // overflow the narrow strip, which is what is looked at. Without it, 10 live tabs as a user may have.
+        const manyTabs = process.argv.includes('--light') ? 7 : 10;
+        while (projectTabs.allTabs().filter(t => t.host === host).length < manyTabs) {
             const tab = await projectTabs.openProjectInTab(host, newProjectDir('many-' + extra.length));
             extra.push(tab);
             await waitReady(tab);
@@ -752,7 +755,8 @@ async function runScenario() {
         cls: e.className, text: e.querySelector('.upd-label').textContent,
         activeTabs: document.querySelectorAll('.ptab--active').length }; })()`);
 
-    await step('updater: chip in the strip, page as a tab, help menu command', async () => {
+    // --update=none: the Phoenix in use is from before the updater page
+    if (arg('update') !== 'none') { await step('updater: chip in the strip, page as a tab, help menu command', async () => {
         const r = {};
         // earlier steps may have closed the first tab and the first window: any tab of any window will do
         const ed = projectTabs.allTabs()[0];
@@ -838,7 +842,7 @@ async function runScenario() {
             r.open.activeTabs === 0 && r.closed.activeTabs === 1 && r.hiddenByTab && r.editorCommand &&
             r.lightTheme && r.darkTheme && r.shownByCommand && r.tabCannotSetState && r.afterGotIt.hidden;
         return r;
-    });
+    }); }
 
     await step('close the window: every tab is asked, the app quits', async () => {
         const before = { tabs: projectTabs.allTabs().length, phnode: phnodeCount() };

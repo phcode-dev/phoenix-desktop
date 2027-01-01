@@ -400,6 +400,18 @@ ipcMain.handle('get-installed-app-path', (event) => {
     return null;
 });
 
+// Kept for a Phoenix from before the updater page (app-updater.js): its updater, which ran in every window,
+// shared this flag between windows. Nothing else uses it. Remove once no supported Phoenix calls it.
+let updateScheduledByOldPhoenix = false;
+ipcMain.handle('set-update-scheduled', (event, scheduled) => {
+    assertTrusted(event);
+    updateScheduledByOldPhoenix = scheduled;
+});
+ipcMain.handle('get-update-scheduled', (event) => {
+    assertTrusted(event);
+    return updateScheduledByOldPhoenix;
+});
+
 // Handle quit request from renderer
 app.on('quit-requested', (exitCode) => {
     gracefulShutdown(exitCode);
