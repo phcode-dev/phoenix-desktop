@@ -143,6 +143,23 @@ async function runScenario() {
         shot: await shot(host, '1-first-tab.png')
     }));
 
+    await step('the text of the strip comes from Phoenix', async () => {
+        const tips = () => stripJs(host, `['.ptab-btn--list', '.ptab-btn--add', '.caption [data-action="minimize"]',
+            '.caption [data-action="maximize"]', '.caption [data-action="close"]'].map(s => document.querySelector(s).title)`);
+        const atBoot = await tips();
+        const sentByPhoenix = await js(main, `Object.keys(brackets.getModule("strings")).filter(k => k.startsWith("DESKTOP_")).length`);
+        // only known keys are taken, and no text that is too long; a key that is not sent is English
+        await js(main, `Phoenix.app.setProjectTabStrings({ NEW_TAB: 'Neuer Tab', WINDOW_CLOSE: 'x'.repeat(400), NOT_A_KEY: 'x' }, 'de')`);
+        await waitFor(async () => (await tips())[1] === 'Neuer Tab');
+        const translated = await tips();
+        const savedFile = path.join(require('../main-fs-ipc').getAppDataDir(), 'shell-strings.json');
+        const saved = JSON.parse(fs.readFileSync(savedFile, 'utf8'));
+        const savedForNextStart = { locale: saved.locale, NEW_TAB: saved.strings.NEW_TAB, keys: Object.keys(saved.strings).length };
+        await js(main, `Phoenix.app.setProjectTabStrings({}, brackets.getLocale())`);
+        await waitFor(async () => (await tips())[1] === 'New Tab');
+        return { atBoot, sentByPhoenix, translated, savedForNextStart, rootKeys: Object.keys(require('../nls/root.json')).length };
+    });
+
     const opened = [];
     await step('open projects in new tabs', async () => {
         const r = [];
@@ -442,6 +459,23 @@ async function runScenario() {
     await step('close the window: every tab is asked, the app quits', async () => {
         const before = { tabs: projectTabs.allTabs().length, phnode: phnodeCount() };
         out.steps['close the window (before)'] = before;
+        // The app update is installed by the quit time handler of Phoenix. Every tab has its own; only the
+        // last instance to close may run it, once. A stand-in handler tells us which tabs ran theirs.
+        const ranUpdateHandler = [];
+        out.steps['close the window (tabs that ran the quit time update handler)'] = ranUpdateHandler;
+        for (const tab of projectTabs.allTabs()) {
+            tab.webContents.on('page-title-updated', (event, title) => {
+                if (title.includes('QUIT_TIME_UPDATE_HANDLER')) {
+                    ranUpdateHandler.push(tab.label);
+                    save();
+                }
+            });
+            await js(tab, `Phoenix.app.registerQuitTimeAppUpdateHandler(async () => {
+                document.title = 'QUIT_TIME_UPDATE_HANDLER'; await new Promise(r => setTimeout(r, 500)); }); 1`);
+        }
+        before.windows = BrowserWindow.getAllWindows().map(w => w.getTitle());
+        before.labels = await js(projectTabs.allTabs()[0], 'window.electronAPI.getWindowLabels()');
+        before.instanceCount = await js(projectTabs.allTabs()[0], 'Phoenix.app.getPhoenixInstanceCount()');
         save();
         host.win.close();
         // the app exits when the last tab is gone; if it does not, report what is left

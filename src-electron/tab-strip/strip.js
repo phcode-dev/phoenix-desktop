@@ -6,6 +6,14 @@
         '<path d="M2 4.2a1.2 1.2 0 0 1 1.2-1.2h2.4l1.3 1.8h4.9A1.2 1.2 0 0 1 13 6v5.8a1.2 1.2 0 0 1-1.2 1.2H3.2' +
         'A1.2 1.2 0 0 1 2 11.8z"/></svg>';
     const DRAG_START_DISTANCE = 4;
+    // element -> key of its tooltip in state.strings, which the shell sends in the language of Phoenix
+    const TOOLTIPS = {
+        ".ptab-btn--list": "ALL_TABS",
+        ".ptab-btn--add": "NEW_TAB",
+        '.caption [data-action="minimize"]': "WINDOW_MINIMIZE",
+        '.caption [data-action="maximize"]': "WINDOW_MAXIMIZE",
+        '.caption [data-action="close"]': "WINDOW_CLOSE"
+    };
 
     const list = document.querySelector(".ptabs-list");
     const listButton = document.querySelector(".ptab-btn--list");
@@ -35,6 +43,13 @@
         body.classList.toggle("os-linux", state.platform === "linux");
         body.classList.toggle("caption-drawn", state.captionMode === "drawn");
         body.classList.toggle("fs", !!state.fullscreen);
+        const strings = state.strings || {};
+        Object.keys(TOOLTIPS).forEach(function (selector) {
+            const el = document.querySelector(selector);
+            if (el && strings[TOOLTIPS[selector]]) {
+                el.title = strings[TOOLTIPS[selector]];
+            }
+        });
         list.textContent = "";
         state.tabs.forEach(function (tab) {
             const el = document.createElement("div");

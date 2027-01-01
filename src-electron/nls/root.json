@@ -1,0 +1,19 @@
+{
+  "ALL_TABS": "All Tabs",
+  "CANCEL": "Cancel",
+  "CLOSE_OTHER_TABS": "Close Other Tabs",
+  "CLOSE_TAB": "Close Tab",
+  "CLOSE_TABS_TO_RIGHT": "Close Tabs to the Right",
+  "LOW_MEMORY_MESSAGE": "Opening one more project may slow things down. You may need to close some project tabs.",
+  "LOW_MEMORY_TITLE": "This computer is low on memory",
+  "MAX_TABS_MESSAGE": "Close a project tab to open another one.",
+  "MAX_TABS_TITLE": "Too many projects are open",
+  "MOVE_TAB_TO_NEW_WINDOW": "Move Tab to New Window",
+  "MOVE_TAB_TO_WINDOW": "Move Tab to Window \"{0}\"",
+  "NEW_TAB": "New Tab",
+  "OPEN_ANYWAY": "Open Anyway",
+  "OPEN_PROJECT_TITLE": "Open Project",
+  "WINDOW_CLOSE": "Close",
+  "WINDOW_MAXIMIZE": "Maximize",
+  "WINDOW_MINIMIZE": "Minimize"
+}
