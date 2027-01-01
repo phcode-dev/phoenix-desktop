@@ -79,22 +79,47 @@ async function waitReady(tab, timeoutMs = 90000) {
         let ok = false;
         try { ok = await tab.webContents.executeJavaScript(READY, true); } catch (e) { /* not there yet */ }
         if (ok) { return Date.now() - start; }
-        await sleep(150);
+        await sleep(50);
     }
     return -1;
 }
-async function waitFor(fn, timeoutMs = 20000) {
+async function waitFor(fn, timeoutMs = 20000, quiet = false) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
         if (await fn()) { return true; }
-        await sleep(100);
+        await sleep(30);
+    }
+    if (!quiet) {
+        // said in the log, so that a step that is slow or fails shows which of its conditions did not come
+        log(`waited ${timeoutMs} ms in vain for: ${String(fn).replace(/\s+/g, ' ').slice(0, 160)}`);
     }
     return false;
+}
+/**
+ * For what must not happen (a tab that may not close, an install that may not run): watches for it for the
+ * given time. There is no condition to wait for here, so the time is fixed.
+ * @return {Promise<boolean>} true if it did not happen
+ */
+async function staysAway(fn, watchMs) {
+    return !(await waitFor(fn, watchMs, true));
+}
+/**
+ * Waits for a condition, as awaitsFor of the Phoenix tests does: throws with the message if it does not come
+ * true in time. The steps wait with this or with waitFor, never for a fixed time: a slow machine then only
+ * takes longer, and a fast one does not wait for nothing.
+ */
+async function awaitsFor(pollFn, message, timeoutMs = 2000, pollInterval = 30) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        if (await pollFn()) { return; }
+        await sleep(pollInterval);
+    }
+    throw new Error('awaitsFor timed out waiting for ' + message);
 }
 
 async function runScenario() {
     const projectTabs = require('../project-tabs');
-    const out = { when: new Date().toISOString(), platform: process.platform, steps: {} };
+    const out = { when: new Date().toISOString(), platform: process.platform, steps: {}, stepSeconds: {} };
     fs.mkdirSync(SCENARIO_DIR, { recursive: true });
     const save = () => fs.writeFileSync(path.join(SCENARIO_DIR, 'results.json'), JSON.stringify(out, null, 2));
     // --steps=crash,stuck runs only the steps with one of these words in their name, and the steps that set
@@ -107,12 +132,24 @@ async function runScenario() {
         if (!wanted) {
             return;
         }
+        const startedAt = Date.now();
         try { out.steps[name] = await fn(); } catch (e) { out.steps[name] = { error: String(e && e.stack || e) }; }
-        log(`${name}:`, JSON.stringify(out.steps[name]).slice(0, 700));
+        // how long each step took, to see where the time of a run goes
+        out.stepSeconds[name] = Math.round((Date.now() - startedAt) / 100) / 10;
+        log(`${name} (${out.stepSeconds[name]} s):`, JSON.stringify(out.steps[name]).slice(0, 700));
         save();
     };
     const js = (tab, code) => tab.webContents.executeJavaScript(code, true);
     const stripJs = (host, code) => host.win.webContents.executeJavaScript(code, true);
+    // The page is busy for ever from here: it cannot answer a close request. Waits until it has stopped to react.
+    const makeStuck = async tab => {
+        tab.webContents.executeJavaScript('setTimeout(() => { for (;;) {} }, 0); 1', true);
+        const reacts = () => Promise.race([
+            tab.webContents.executeJavaScript('1', true).then(() => true, () => true),
+            new Promise(resolve => setTimeout(() => resolve(false), 500))
+        ]);
+        await awaitsFor(async () => !(await reacts()), 'the page of ' + tab.label + ' to stop reacting', 20000);
+    };
     const shot = async (host, name) => {
         const isX11 = process.platform === 'linux' &&
             (app.commandLine.getSwitchValue('ozone-platform') === 'x11' || process.env.XDG_SESSION_TYPE === 'x11');
@@ -129,9 +166,19 @@ async function runScenario() {
                 `$b.Save('${file.replace(/'/g, "''")}'); $g.Dispose(); $b.Dispose()`;
             try { execFileSync('powershell', ['-NoProfile', '-Command', ps]); return name; } catch (e) { return String(e).slice(0, 200); }
         }
-        const img = await host.win.webContents.capturePage();
-        fs.writeFileSync(path.join(SCENARIO_DIR, name), img.toPNG());
-        return name + ' (strip page only)';
+        // a picture is an aid only: a window that has not painted yet cannot give one, which fails no step
+        try {
+            const img = await host.win.webContents.capturePage();
+            fs.writeFileSync(path.join(SCENARIO_DIR, name), img.toPNG());
+            return name + ' (strip page only)';
+        } catch (e) { return String(e).slice(0, 200); }
+    };
+    const stripWidth = host => stripJs(host, 'window.innerWidth');
+    // resizes the window and waits until its strip page has the new width
+    const resizeTo = async (host, width, height) => {
+        const before = await stripWidth(host);
+        host.win.setSize(width, height);
+        await waitFor(async () => (await stripWidth(host)) !== before, 5000);
     };
     const stripTabs = host => stripJs(host, `Array.from(document.querySelectorAll('.ptab')).map(e =>
         ({ id: e.dataset.id, label: e.querySelector('.ptab-label').textContent, active: e.classList.contains('ptab--active'),
@@ -174,14 +221,16 @@ async function runScenario() {
 
     const opened = [];
     await step('open projects in new tabs', async () => {
-        const r = [];
+        // the tabs load side by side, as they do when a window with several tabs is opened again
         for (const p of TABS) {
-            const tab = await projectTabs.openProjectInTab(host, p);
-            opened.push(tab);
-            r.push({ label: tab.label, readyMs: await waitReady(tab), title: tab.title,
-                projectInPage: await js(tab, `document.querySelector('#project-title').textContent.trim()`) });
+            opened.push(await projectTabs.openProjectInTab(host, p));
         }
-        await sleep(500);
+        const r = await Promise.all(opened.map(async tab => ({ label: tab.label, readyMs: await waitReady(tab),
+            title: tab.title, projectInPage: await js(tab, `document.querySelector('#project-title').textContent.trim()`) })));
+        // the strip and the instance count have every tab
+        const count = projectTabs.allTabs().length;
+        await waitFor(async () => (await stripTabs(host)).length === count &&
+            (await js(main, 'Phoenix.app.getPhoenixInstanceCount()')) === count, 10000);
         return { tabs: r, labels: await js(main, 'window.electronAPI.getWindowLabels()'),
             instanceCount: await js(main, 'Phoenix.app.getPhoenixInstanceCount()'),
             mainIsPrimary: await js(main, 'Phoenix.app.isPrimaryDesktopPhoenixWindow()'),
@@ -200,7 +249,7 @@ async function runScenario() {
 
     await step('switch from the strip, visibility', async () => {
         await stripJs(host, `document.querySelector('.ptab[data-id="main"]').click()`);
-        await sleep(400);
+        await waitFor(async () => host.active === main && (await js(main, 'document.visibilityState')) === 'visible', 5000);
         const r = { active: host.active.label, mainVisible: await js(main, 'document.visibilityState') };
         if (opened[0]) { r.otherVisible = await js(opened[0], 'document.visibilityState'); }
         return r;
@@ -209,7 +258,7 @@ async function runScenario() {
     await step('hidden tab timers with throttling off', async () => {
         if (!opened[0]) { return 'skipped'; }
         return js(opened[0], `new Promise(r => { let i = 0; const iv = setInterval(() => i++, 10);
-            setTimeout(() => { clearInterval(iv); r({ visibility: document.visibilityState, ticksIn3s: i }); }, 3000); })`);
+            setTimeout(() => { clearInterval(iv); r({ visibility: document.visibilityState, ticksIn1s: i }); }, 1000); })`);
     });
 
     await step('project switch stays in the tab; dialog if another tab has the project', async () => {
@@ -234,7 +283,7 @@ async function runScenario() {
         r.buttons = await dialogButtons(main);
         r.shot = await shot(host, '8-open-in-other-tab-dialog.png');
         await click(main, 'switchToProjectTab');
-        await sleep(1000);
+        await waitFor(() => host.active === other, 10000);
         r.afterSwitchToTab = { active: host.active.label, expected: other.label, main: await title(main), tabs: projectTabs.allTabs().length };
         // 3. the same, "open here": this tab gets the project too
         projectTabs.activate(host, main);
@@ -253,7 +302,10 @@ async function runScenario() {
         await js(tab, `window.__moveMarker = 'kept'; 1`);
         const r = { before: { tabs: projectTabs.allTabs().length, windows: windows(), hostTabs: host.tabs.length } };
         const target = projectTabs.moveTabToNewWindow(tab);
-        await sleep(1500);
+        await waitFor(() => windows() === r.before.windows + 1 && target.tabs.includes(tab) && target.active === tab &&
+            target.win.isVisible() && tab.view.getBounds().width > 0, 10000);
+        // the strip of the new window is loaded and lists the tab
+        await waitFor(async () => (await stripTabs(target).catch(() => [])).some(t => t.id === tab.label), 10000);
         r.moved = { tabs: projectTabs.allTabs().length, windows: windows(), hostTabs: host.tabs.length,
             targetTabs: target.tabs.map(t => t.label), targetActive: target.active.label, hostActive: host.active && host.active.label,
             marker: await js(tab, 'window.__moveMarker'), tabBounds: tab.view.getBounds(),
@@ -261,7 +313,7 @@ async function runScenario() {
             labels: await js(main, 'window.electronAPI.getWindowLabels()'), phnode: phnodeCount(),
             shot: await shot(target, '9-moved-tab-window.png') };
         projectTabs.moveTabToHost(tab, host);
-        await sleep(1500);
+        await waitFor(() => host.tabs.includes(tab) && windows() === r.before.windows, 10000);
         r.back = { tabs: projectTabs.allTabs().length, windows: windows(), hostTabs: host.tabs.length,
             active: host.active.label, marker: await js(tab, 'window.__moveMarker'), phnode: phnodeCount() };
         return r;
@@ -272,9 +324,16 @@ async function runScenario() {
         const order = host.tabs.map(t => t.label);
         const exec = id => js(host.active, `brackets.getModule("command/CommandManager").execute(${JSON.stringify(id)}); 1`);
         const seen = [host.active.label];
-        await exec('file.nextProjectTab'); await sleep(300); seen.push(host.active.label);
-        await exec('file.nextProjectTab'); await sleep(300); seen.push(host.active.label);
-        await exec('file.previousProjectTab'); await sleep(300); seen.push(host.active.label);
+        // each command shows another tab
+        const go = async id => {
+            const from = host.active;
+            await exec(id);
+            await waitFor(() => host.active !== from, 5000);
+            seen.push(host.active.label);
+        };
+        await go('file.nextProjectTab');
+        await go('file.nextProjectTab');
+        await go('file.previousProjectTab');
         return { order, seen,
             menuItems: await js(main, `Array.from(document.querySelectorAll('#file-menu-dropdown a, #file-menu a')).map(a => a.textContent.trim()).filter(t => /Tab( |$)/.test(t))`),
             keys: await js(main, `["file.nextProjectTab","file.previousProjectTab"].map(c => brackets.getModule("command/KeyBindingManager").getKeyBindings(c).map(k => k.key))`) };
@@ -302,7 +361,7 @@ async function runScenario() {
     await step('File > New Window: default project in a new window, or its tab if open', async () => {
         const exec = (tab, id) => js(tab, `brackets.getModule("command/CommandManager").execute(${JSON.stringify(id)}); 1`);
         const windows = () => BrowserWindow.getAllWindows().filter(w => projectTabs.isHostWindow(w)).length;
-        const before = { tabs: projectTabs.allTabs().length, windows: windows() };
+        const before = { tabs: projectTabs.allTabs().length, windows: windows(), phnode: phnodeCount() };
         // the default project is already open in the first tab: New Window opens one more of it
         projectTabs.activate(host, opened[0]);
         await exec(opened[0], 'file.new_window');
@@ -314,7 +373,7 @@ async function runScenario() {
             whenOpen.title = second.title;
             second.host.win.close();
             whenOpen.closed = await waitFor(() => second.isDestroyed(), 20000);
-            await sleep(1000);
+            await waitFor(() => windows() === before.windows, 10000);
         }
         // a project that is not open goes to a new window
         const folder = arg('window');
@@ -332,7 +391,7 @@ async function runScenario() {
             // closing the second window closes only its tab; the app keeps running
             added.host.win.close();
             r.secondWindowClosed = await waitFor(() => added.isDestroyed(), 20000);
-            await sleep(1000);
+            await waitFor(() => windows() === before.windows && phnodeCount() === before.phnode, 10000);
             r.afterClose = { tabs: projectTabs.allTabs().length, windows: windows(), phnode: phnodeCount() };
         }
         return r;
@@ -340,14 +399,12 @@ async function runScenario() {
 
     await step('many tabs: shrink, scroll, list button', async () => {
         const [w, h] = host.win.getSize();
-        host.win.setSize(820, h);
-        await sleep(700);
+        await resizeTo(host, 820, h);
         const narrow = { strip: await stripTabs(host),
             listButtonShown: await stripJs(host, `!document.querySelector('.ptab-btn--list').hidden`),
             scroll: await stripJs(host, `(() => { const l = document.querySelector('.ptabs-list'); return { scrollWidth: l.scrollWidth, clientWidth: l.clientWidth }; })()`),
             shot: await shot(host, '3-narrow.png') };
-        host.win.setSize(w, h);
-        await sleep(500);
+        await resizeTo(host, w, h);
         return narrow;
     });
 
@@ -355,7 +412,8 @@ async function runScenario() {
         const ids = (await stripTabs(host)).map(t => t.id);
         const reversed = [...ids].reverse();
         await stripJs(host, `window.tabStrip.reorder(${JSON.stringify(reversed)})`);
-        await sleep(300);
+        await waitFor(async () => (await stripTabs(host)).map(t => t.id).join() === reversed.join() &&
+            host.tabs.map(t => t.label).join() === reversed.join(), 5000);
         const after = (await stripTabs(host)).map(t => t.id);
         return { before: ids, after, shellOrder: host.tabs.map(t => t.label) };
     });
@@ -366,7 +424,7 @@ async function runScenario() {
         const before = { tabs: projectTabs.allTabs().length, phnode: phnodeCount() };
         await stripJs(host, `document.querySelector('.ptab[data-id="${victim.label}"] .ptab-close').click()`);
         const closed = await waitFor(() => victim.isDestroyed(), 20000);
-        await sleep(1500);
+        await waitFor(() => phnodeCount() === before.phnode - 1, 10000);
         return { closed, before, after: { tabs: projectTabs.allTabs().length, phnode: phnodeCount() },
             labels: await js(main, 'window.electronAPI.getWindowLabels()'), active: host.active.label,
             shot: await shot(host, '4-after-close.png') };
@@ -399,11 +457,14 @@ async function runScenario() {
 
     // the steps below need some tabs of their own, whichever of them run
     const ensureExtraTabs = async count => {
+        const added = [];
         while (extra.filter(tab => !tab.destroyed).length < count) {
             const tab = await projectTabs.openProjectInTab(host, newProjectDir('extra-' + extra.length));
             extra.push(tab);
-            await waitReady(tab);
+            added.push(tab);
         }
+        // they load side by side
+        await Promise.all(added.map(tab => waitReady(tab)));
     };
 
     await step('tab limits: a question above 5 tabs if memory is low, none at the hard limit', async () => {
@@ -420,11 +481,14 @@ async function runScenario() {
             fs.readFileSync = !on ? real.read :
                 (file, ...rest) => (file === '/proc/meminfo' ? 'MemAvailable:   200000 kB\n' : real.read(file, ...rest));
         };
+        // What is asked depends on the number of tabs, not on their pages: the tabs load side by side while
+        // the step goes on, and it waits for them at its end.
+        const loading = [];
         const open = async name => {
             const tab = await projectTabs.openProjectInTab(host, newProjectDir(name));
             if (tab) {
                 extra.push(tab);
-                await waitReady(tab);
+                loading.push(waitReady(tab));
             }
             return !!tab;
         };
@@ -444,6 +508,7 @@ async function runScenario() {
             result.enoughMemory = { opened: await open('enough'), asked: asked.splice(0), tabs: tabs() };
             windowIpc.hasFreePhoenixWindowLabel = () => false;
             result.hardLimit = { opened: await open('max'), asked: asked.splice(0), tabs: tabs() };
+            result.allLoaded = (await Promise.all(loading)).every(ms => ms >= 0);
         } finally {
             dialog.showMessageBox = real.show;
             fs.readFileSync = real.read;
@@ -456,11 +521,13 @@ async function runScenario() {
         // --light (hosted CI runners have little memory): the tabs that the limit step left are enough to
         // overflow the narrow strip, which is what is looked at. Without it, 10 live tabs as a user may have.
         const manyTabs = process.argv.includes('--light') ? 7 : 10;
+        const added = [];
         while (projectTabs.allTabs().filter(t => t.host === host).length < manyTabs) {
             const tab = await projectTabs.openProjectInTab(host, newProjectDir('many-' + extra.length));
             extra.push(tab);
-            await waitReady(tab);
+            added.push(tab);
         }
+        await Promise.all(added.map(tab => waitReady(tab)));
         const mine = projectTabs.allTabs().filter(t => t.host === host);
         const measure = () => stripJs(host, `(() => {
             const l = document.querySelector('.ptabs-list'), lr = l.getBoundingClientRect();
@@ -473,17 +540,18 @@ async function runScenario() {
         const [w, h] = host.win.getSize();
         const result = { windowWidth: w };
         result.wide = await measure();
-        host.win.setSize(820, h);
-        await sleep(700);
+        await resizeTo(host, 820, h);
+        // the strip shows the tab as the active one and has scrolled to it
+        const shownActive = tab => waitFor(async () => (await measure()).activeInView &&
+            (await stripJs(host, `document.querySelector('.ptab--active').dataset.id`)) === tab.label, 5000);
         projectTabs.activate(host, mine[mine.length - 1]);
-        await sleep(400);
+        await shownActive(mine[mine.length - 1]);
         result.narrowLastActive = await measure();
         projectTabs.activate(host, mine[0]);
-        await sleep(400);
+        await shownActive(mine[0]);
         result.narrowFirstActive = await measure();
         result.shot = await shot(host, '3b-many-tabs.png');
-        host.win.setSize(w, h);
-        await sleep(500);
+        await resizeTo(host, w, h);
         return result;
     });
 
@@ -504,8 +572,8 @@ async function runScenario() {
         // a second crash right after: not loaded again, and the tab closes without its page
         tab.webContents.forcefullyCrashRenderer();
         await waitFor(() => !tab.hasCloseHandler);
-        await sleep(4000);
-        result.secondCrash = { crashed: tab.webContents.isCrashed(), phnode: phnodeCount(), tabs: projectTabs.allTabs().length };
+        const notLoadedAgain = await staysAway(() => tab.hasCloseHandler, 4000);
+        result.secondCrash = { notLoadedAgain, crashed: tab.webContents.isCrashed(), phnode: phnodeCount(), tabs: projectTabs.allTabs().length };
         projectTabs.requestCloseTab(tab);
         await waitFor(() => tab.destroyed);
         extra.pop();
@@ -524,20 +592,20 @@ async function runScenario() {
             return { response: answer };
         };
         Menu.buildFromTemplate = template => { menu = template; return { popup: () => {} }; };
-        // the page is busy for ever: it cannot answer a close request
-        const makeStuck = async tab => {
-            tab.webContents.executeJavaScript('setTimeout(() => { for (;;) {} }, 0); 1', true);
-            await sleep(1500);
-        };
         await ensureExtraTabs(2);
+        // the pages of this step never react, however long the shell waits for them
+        projectTabs.setCloseWaitsForTest({ tabStuckMs: 1000 });
         const result = { phnodeBefore: phnodeCount(), tabsBefore: projectTabs.allTabs().length };
         try {
             const first = extra[extra.length - 1];
             await makeStuck(first);
             answer = 0;
+            // with unsaved changes the tab stays in the strip while it is asked (a stuck page cannot report them)
+            first.hasUnsavedChanges = true;
             projectTabs.requestCloseTab(first);
             await waitFor(() => asked.length > 0, 15000);
-            await sleep(500);
+            // the answer was "Wait": the tab stays
+            await staysAway(() => first.destroyed, 500);
             result.closeThenWait = { asked: asked.splice(0), closed: first.destroyed };
             ipcMain.emit('tab-strip-context-menu', { sender: host.win.webContents }, first.label);
             const item = menu && menu.find(entry => entry.click && /force/i.test(entry.label));
@@ -552,6 +620,7 @@ async function runScenario() {
 
             const second = extra[extra.length - 1];
             await makeStuck(second);
+            second.hasUnsavedChanges = true;
             projectTabs.requestCloseTab(second);
             result.closeThenForce = { closed: await waitFor(() => second.destroyed, 15000), asked: asked.splice(0) };
             extra.pop();
@@ -561,8 +630,93 @@ async function runScenario() {
             result.after = { tabs: projectTabs.allTabs().length,
                 phnodeStopped: await waitFor(() => phnodeCount() === result.phnodeBefore - 2, 10000), phnode: phnodeCount() };
         } finally {
+            projectTabs.setCloseWaitsForTest();
             dialog.showMessageBox = real.show;
             Menu.buildFromTemplate = real.build;
+        }
+        return result;
+    });
+
+    await step('close of a tab without unsaved changes: it leaves the strip at once, its page ends after', async () => {
+        await ensureExtraTabs(2);
+        const result = { phnodeBefore: phnodeCount(), tabsBefore: projectTabs.allTabs().length };
+        // a page that answers: out of the strip in the same turn, ended when it has answered
+        const answering = extra.pop();
+        projectTabs.requestCloseTab(answering);
+        result.answering = { inStripAfterClick: host.tabs.includes(answering), endedAtClick: answering.destroyed,
+            activeIsOtherTab: host.active !== answering && !!host.active,
+            stripLists: (await stripJs(host, `Array.from(document.querySelectorAll('.ptab')).map(el => el.dataset.id)`))
+                .includes(answering.label),
+            ended: await waitFor(() => answering.destroyed, 10000) };
+        // a page that never answers: out of the strip at once too, ended by the shell without a question
+        const stuck = extra.pop();
+        await makeStuck(stuck);
+        const askedAt = Date.now();
+        // this page never finishes its close, however long it gets for it
+        projectTabs.setCloseWaitsForTest({ hiddenCloseMaxMs: 2000 });
+        projectTabs.requestCloseTab(stuck);
+        projectTabs.setCloseWaitsForTest();
+        result.stuck = { inStripAfterClick: host.tabs.includes(stuck), endedAtClick: stuck.destroyed,
+            ended: await waitFor(() => stuck.destroyed, 20000), endedAfterMs: Date.now() - askedAt };
+        const labels = await js(main, 'window.electronAPI.getWindowLabels()');
+        result.labelsFreed = !labels.includes(answering.label) && !labels.includes(stuck.label);
+        result.after = { tabs: projectTabs.allTabs().length,
+            phnodeStopped: await waitFor(() => phnodeCount() === result.phnodeBefore - 2, 10000), phnode: phnodeCount() };
+        if (result.answering.inStripAfterClick || result.answering.stripLists || !result.answering.ended ||
+            result.stuck.inStripAfterClick || !result.stuck.ended || !result.labelsFreed || !result.after.phnodeStopped) {
+            throw new Error('a closed tab did not leave the strip at once or did not end: ' + JSON.stringify(result));
+        }
+        return result;
+    });
+
+    await step('close out of sight of a tab that has a prompt to show: the tab comes back', async () => {
+        await ensureExtraTabs(1);
+        const tab = extra[extra.length - 1];
+        const result = {};
+        // an unsaved document, reported to the shell as every change of it is
+        await js(tab, `(async () => {
+            const CommandManager = brackets.getModule('command/CommandManager');
+            const DocumentManager = brackets.getModule('document/DocumentManager');
+            await CommandManager.execute('file.newDoc');
+            DocumentManager.getCurrentDocument().setText('unsaved');
+        })()`);
+        result.reportedUnsaved = await waitFor(() => tab.hasUnsavedChanges, 10000);
+        const promptShown = `!!document.querySelector('.modal.instance .dialog-button[data-button-id="dontsave"]')`;
+        const click = id => js(tab,
+            `document.querySelector('.modal.instance .dialog-button[data-button-id="${id}"]').click(); 1`);
+        const inStrip = async () => (await stripJs(host,
+            `Array.from(document.querySelectorAll('.ptab')).map(el => el.dataset.id)`)).includes(tab.label);
+
+        // the shell has not heard of the change yet when the tab is closed: the tab goes out of sight, its
+        // Phoenix asks. Cancel in the prompt brings the tab back.
+        tab.hasUnsavedChanges = false;
+        projectTabs.requestCloseTab(tab);
+        result.cancel = { hidden: tab.closingHidden && !host.tabs.includes(tab),
+            prompt: await waitFor(() => js(tab, promptShown), 8000) };
+        await click('cancel');
+        const isBack = () => !tab.closingHidden && host.tabs.includes(tab) && host.active === tab;
+        result.cancel.back = await waitFor(isBack, 5000);
+        result.cancel.inStrip = await inStrip();
+
+        // the same with the prompt left open: the page still reacts, so the tab comes back for the prompt
+        tab.hasUnsavedChanges = false;
+        const askedAt = Date.now();
+        // the prompt stays open however long the tab gets for its close
+        projectTabs.setCloseWaitsForTest({ hiddenCloseMaxMs: 2000 });
+        projectTabs.requestCloseTab(tab);
+        projectTabs.setCloseWaitsForTest();
+        result.timeout = { hidden: tab.closingHidden && !host.tabs.includes(tab),
+            back: await waitFor(isBack, 20000),
+            afterMs: Date.now() - askedAt, ended: tab.destroyed, inStrip: await inStrip(),
+            prompt: await js(tab, promptShown) };
+        // the answer in the prompt ends the tab, as for any tab
+        await click('dontsave');
+        result.closedByPrompt = await waitFor(() => tab.destroyed, 15000);
+        extra.pop();
+        if (!result.reportedUnsaved || !result.cancel.hidden || !result.cancel.prompt || !result.cancel.back ||
+            !result.cancel.inStrip || !result.timeout.hidden || !result.timeout.back || result.timeout.ended ||
+            !result.timeout.inStrip || !result.timeout.prompt || !result.closedByPrompt) {
+            throw new Error('a tab with a prompt was not put back: ' + JSON.stringify(result));
         }
         return result;
     });
@@ -607,7 +761,7 @@ async function runScenario() {
 
         projectTabs.activate(host, main);
         launch([dirA]);
-        await sleep(5000);
+        await waitFor(() => host.active === tabA, 15000);
         result.sameFolderAgain = { ...state(), isActive: host.active === tabA };
 
         const dirB = newProjectDir('launch-b');
@@ -620,7 +774,8 @@ async function runScenario() {
         projectTabs.activate(host, main);
         launch([path.join(dirA, 'in-project.txt')]);
         await waitFor(async () => (await tabsShowing('in-project.txt')).length > 0, 15000);
-        await sleep(1500);
+        // the tab of its project is shown
+        await waitFor(() => host.active === tabA, 5000);
         result.fileOfOpenProject = { ...state(), openedIn: await tabsShowing('in-project.txt') };
 
         // a file that is in no open project, while a tab that is not the first is the active one
@@ -629,13 +784,13 @@ async function runScenario() {
         if (tabB) { projectTabs.activate(host, tabB); }
         launch([loose]);
         await waitFor(async () => (await tabsShowing('loose-file.txt')).length > 0, 15000);
-        await sleep(1500);
         result.fileOfNoProject = { ...state(), openedIn: await tabsShowing('loose-file.txt') };
 
         // the app started again with nothing to open
         const before = projectTabs.allTabs().slice();
         launch([]);
-        await sleep(8000);
+        // a tab of its own if there is a project for one; nothing more to wait for if not
+        await waitFor(() => projectTabs.allTabs().length > before.length, 8000, true);
         const addedTabs = projectTabs.allTabs().filter(tab => !before.includes(tab));
         for (const tab of addedTabs) { await waitReady(tab); made.push(tab); }
         result.noArguments = { ...state(), added: addedTabs.map(tab => `${tab.label} (${tab.projectName})`),
@@ -647,7 +802,7 @@ async function runScenario() {
         const tabC = await tabOf(dirC);
         if (tabC) {
             tabC.host.win.focus();
-            await sleep(1000);
+            await waitFor(() => projectTabs.getLastFocusedHost() === tabC.host, 5000);
             const dirD = newProjectDir('launch-d');
             launch([dirD]);
             const tabD = await tabOf(dirD);
@@ -664,7 +819,8 @@ async function runScenario() {
         }
 
         made.filter(tab => !tab.destroyed).forEach(tab => projectTabs.destroyTab(tab));
-        await sleep(1500);
+        // the windows that lost their last tab are gone
+        await waitFor(() => hostsNow().length === result.start.windows, 10000);
         result.end = state();
         return result;
     });
@@ -677,13 +833,18 @@ async function runScenario() {
             stripFontPx: await host.win.webContents.executeJavaScript(`getComputedStyle(document.querySelector('.ptab-label')).fontSize`),
             appMenuFontPx: await js(host.active, `getComputedStyle(document.querySelector('#titlebar .dropdown-toggle, #main-toolbar .dropdown-toggle, .dropdown-toggle')).fontSize`) });
         const r = { at1: await probe() };
+        const zoomIs = zoom => waitFor(() => Math.abs(host.zoom - zoom) < 0.01 &&
+            Math.abs(host.win.webContents.getZoomFactor() - zoom) < 0.01 &&
+            Math.abs(host.active.webContents.getZoomFactor() - zoom) < 0.01, 5000);
         await js(host.active, `Phoenix.app.zoomWebView(1.5); 1`);
-        await sleep(800);
+        await zoomIs(1.5);
+        await waitFor(() => host.active.view.getBounds().y !== r.at1.tabY, 5000);
         r.at150 = await probe();
         r.shot150 = await shot(host, '7-zoom-150.png');
         if (arg('holdZoom')) { log('holding zoom 150'); await sleep(Number(arg('holdZoom'))); }
         await js(host.active, `Phoenix.app.zoomWebView(1); 1`);
-        await sleep(800);
+        await zoomIs(1);
+        await waitFor(() => host.active.view.getBounds().y === r.at1.tabY, 5000);
         r.backTo1 = await probe();
         return r;
     });
@@ -693,20 +854,28 @@ async function runScenario() {
             const page = await host.win.webContents.executeJavaScript('[window.innerWidth, window.innerHeight]');
             return { content: host.win.getContentSize(), page, tab: b, fills: Math.abs(b.width - page[0]) <= 2 && Math.abs(b.y + b.height - page[1]) <= 2 }; };
         const r = { before: await probe() };
-        host.win.maximize(); await sleep(1500);
+        const sameSize = (a, b) => Math.abs(a[0] - b[0]) <= 2 && Math.abs(a[1] - b[1]) <= 2;
+        host.win.maximize();
+        await waitFor(async () => host.win.isMaximized() && !sameSize(host.win.getContentSize(), r.before.content) &&
+            (await probe()).fills, 10000);
         r.maximized = await probe(); r.isMaximized = host.win.isMaximized();
-        host.win.unmaximize(); await sleep(1500);
+        host.win.unmaximize();
+        await waitFor(async () => !host.win.isMaximized() && sameSize(host.win.getContentSize(), r.before.content) &&
+            (await probe()).fills, 10000);
         r.restored = await probe();
         return r;
     });
 
     await step('full screen keeps the strip', async () => {
+        const fills = () => { const b = host.active.view.getBounds(), c = host.win.getContentSize();
+            return Math.abs(b.width - c[0]) <= 2 && Math.abs(b.y + b.height - c[1]) <= 2; };
         host.win.setFullScreen(true);
-        await sleep(2500);
+        await waitFor(async () => host.win.isFullScreen() && fills() &&
+            (await js(host.active, 'window.electronAPI.isFullscreen()')), 15000);
         const r = { isFullScreen: host.win.isFullScreen(), content: host.win.getContentSize(), tab: host.active.view.getBounds(),
             pageSaysFullscreen: await js(host.active, 'window.electronAPI.isFullscreen()') };
         host.win.setFullScreen(false);
-        await sleep(2500);
+        await waitFor(() => !host.win.isFullScreen() && fills(), 15000);
         return r;
     });
 
@@ -717,7 +886,8 @@ async function runScenario() {
             await CM.execute("file.newDoc");
             const ed = brackets.getModule("editor/EditorManager").getActiveEditor();
             ed.document.setText("unsaved text from the tabs scenario"); return ed.document.isDirty; })()`);
-        await sleep(500);
+        // the shell has heard of the unsaved changes
+        await waitFor(() => dirty.hasUnsavedChanges, 10000);
         const before = projectTabs.allTabs().length;
         projectTabs.activate(host, host.tabs[0]);
         // close of a background tab with unsaved changes: the tab is shown with its prompt
@@ -725,7 +895,9 @@ async function runScenario() {
         const tabPrompt = await waitFor(() => js(dirty, `!!document.querySelector('.modal.instance .dialog-button[data-button-id="cancel"]')`).catch(() => false), 25000);
         const closeOfDirtyTab = { prompted: !!tabPrompt, shown: host.active === dirty, tabs: projectTabs.allTabs().length };
         await js(dirty, `document.querySelector('.modal.instance .dialog-button[data-button-id="cancel"]').click(); 1`);
-        await sleep(800);
+        // the prompt is gone
+        await waitFor(() => js(dirty, `!document.querySelector('.modal.instance .dialog-button[data-button-id="cancel"]')`)
+            .catch(() => false), 10000);
         projectTabs.activate(host, host.tabs[0]);
         host.win.close();
         // tabs without changes close; the dirty one shows the prompt
@@ -735,7 +907,8 @@ async function runScenario() {
             stripDirty: await host.win.webContents.executeJavaScript(`Array.from(document.querySelectorAll('.ptab')).map(e => e.classList.contains('ptab--dirty'))`),
             shot: await shot(host, '5-unsaved-prompt.png') };
         await js(dirty, `document.querySelector('.modal.instance .dialog-button[data-button-id="cancel"]').click(); 1`);
-        await sleep(1500);
+        // the shell has heard of the cancel: the window stops asking its tabs
+        await waitFor(() => host.closingAskedAt === 0, 10000);
         return { tabsBefore: before, prompted, atPrompt,
             afterCancel: { tabs: projectTabs.allTabs().length, closingPending: host.closingAskedAt > 0,
                 windowAlive: !host.win.isDestroyed() } };
@@ -777,7 +950,7 @@ async function runScenario() {
         // a click on the chip: the page is shown as a tab, no project tab is the active one
         await stripJs(host, `document.querySelector('.upd').click(); 1`);
         await waitFor(() => appUpdater.isShownIn(host), 5000);
-        await sleep(600);
+        await waitFor(async () => { const c = await chip(host); return c.cls.includes('upd--open') && c.activeTabs === 0; }, 5000);
         r.open = await chip(host);
         r.pageBounds = appUpdater.getView().getBounds();
         r.pageText = await updaterJs(`document.getElementById('page').innerText.slice(0, 200)`);
@@ -787,7 +960,7 @@ async function runScenario() {
         // a project tab that closes under the page (not the last one) does not take the page away
         if (host.tabs.length > 1) {
             projectTabs.destroyTab(host.active);
-            await sleep(500);
+            await waitFor(async () => (await stripTabs(host)).length === host.tabs.length, 5000);
             r.staysWhenATabCloses = appUpdater.isShownIn(host) && (await chip(host)).activeTabs === 0;
         } else {
             r.staysWhenATabCloses = true;
@@ -814,12 +987,12 @@ async function runScenario() {
             .then(() => appUpdater.getState().chipText !== 'x');
         // after an update: "what's new" with its button, which hides the page and the chip
         await updaterJs(`window.updaterTest.setState({ status: 'updated', version: '99.0.0', notes: '## New\\n- thing' }); 1`);
-        await sleep(500);
+        await waitFor(() => appUpdater.getState().status === 'updated', 5000);
         r.updated = await chip(ed.host);
         r.shotUpdated = await shot(ed.host, '9-updater-whats-new.png');
         await updaterJs(`document.querySelector('[data-action="close"]').click(); 1`);
         await waitFor(() => !appUpdater.isShownIn(ed.host), 5000);
-        await sleep(300);
+        await waitFor(async () => (await chip(ed.host)).hidden, 5000);
         r.afterGotIt = await chip(ed.host);
         // The first start after an update that an older version installed: the editor finds the note of the
         // old updater in its view state, hands it to the page ("what's new" is shown) and removes it.
@@ -905,7 +1078,8 @@ async function runScenario() {
             const quit = () => js(main, `brackets.getModule("command/CommandManager").execute("file.quit"); 1`);
             await quit();
             await waitFor(() => asked.length > 0, 10000);
-            await sleep(2500);
+            // the answer was "Cancel": no tab closes
+            await staysAway(() => projectTabs.allTabs().length !== before.tabs, 2500);
             before.fileQuitCancel = { asked: asked.splice(0), tabs: projectTabs.allTabs().length };
             save();
             answer = 1;
@@ -920,7 +1094,8 @@ async function runScenario() {
             if (other) { other.host.win.close(); }
             host.win.close();
             await waitFor(() => projectTabs.allTabs().length === 0, 40000);
-            await sleep(3000);
+            // no update is installed under the extension window
+            await staysAway(() => installs.length > 0, 3000);
             out.steps['close the window (extension window left)'] = { tabsLeft: projectTabs.allTabs().length,
                 appStillRunning: true, windowsLeft: BrowserWindow.getAllWindows().map(w => w.getTitle() || w.webContents.getURL()),
                 installs: installs.slice(), phnode: phnodeCount() };
@@ -933,7 +1108,8 @@ async function runScenario() {
         } else {
             host.win.close();
         }
-        // the app exits when the last tab is gone; if it does not, report what is left
+        // The app exits when the last tab is gone, and this run ends with it. What follows is only reached if it
+        // does not: the time it gets for that, then what is left is reported.
         await sleep(25000);
         return { stillRunning: true, tabsLeft: projectTabs.allTabs().length, phnode: phnodeCount() };
     });
@@ -964,7 +1140,8 @@ if (SCENARIO_DIR) {
                 window.updaterTest.setInstallPending(${updaterStatus === 'ready'});
                 window.updaterTest.setState({ status: '${updaterStatus}', version: '99.0.0', percent: 40, totalMB: 118,
                 notes: '${notes}' }); window.electronAPI.updaterShow(); 1`);
-            await sleep(2500);
+            await waitFor(() => appUpdater.getState().status === updaterStatus && appUpdater.isShownIn(
+                projectTabs.getLastFocusedHost()), 10000);
             fs.writeFileSync(path.join(DATA_DIR, 'updater-page.png'), (await page().capturePage()).toPNG());
         }
     });

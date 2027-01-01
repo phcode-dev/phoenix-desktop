@@ -50,6 +50,14 @@ const TAB_STUCK_WAIT_MS = 5000;
 // holds the sequence. Phoenix tells us of a cancel with 'cancel-close'. A Phoenix build that does not, leaves
 // the sequence waiting, so an answer that comes later than this is not taken as part of the window close.
 const WINDOW_CLOSE_ANSWER_MAX_WAIT_MS = 15000;
+// A tab that was closed leaves the strip at once and finishes its close out of sight (see hideClosingTab).
+// How long it gets for that, before the shell ends it.
+const HIDDEN_CLOSE_MAX_WAIT_MS = 10000;
+// how long a page gets to show that it still reacts, when it did not finish its close in that time
+const HIDDEN_CLOSE_PROBE_MS = 2000;
+// The two waits of a close as they are in use. The scripted checks (test-tabs) shorten them for their steps
+// with a page that never answers, which would else spend most of their time in these waits.
+const closeWaits = { tabStuckMs: TAB_STUCK_WAIT_MS, hiddenCloseMaxMs: HIDDEN_CLOSE_MAX_WAIT_MS };
 
 // User visible text of the shell, in the language of Phoenix. See shell-strings.js.
 const STRINGS = shellStrings.STRINGS;
@@ -60,6 +68,8 @@ const STRIP_PAGE_STRINGS = ['ALL_TABS', 'NEW_TAB', 'WINDOW_MINIMIZE', 'WINDOW_MA
 const hosts = new Set();
 /** @type {Map<number, Tab>} webContents id of a tab view -> tab */
 const tabsByWebContentsId = new Map();
+/** Tabs that left the strip and still finish their close, see hideClosingTab. */
+const hiddenClosingTabs = new Set();
 /** @type {Host|null} */
 let lastFocusedHost = null;
 
@@ -134,6 +144,10 @@ class Tab {
         // reported by Phoenix with 'set-tab-info'
         this.hasUnsavedChanges = false;
         this.destroyed = false;
+        // true from when the tab left the strip until its Phoenix has finished its close (see hideClosingTab)
+        this.closingHidden = false;
+        this._hiddenCloseTimer = null;
+        this._hiddenAtIndex = 0;
         this._closedListeners = [];
     }
 
@@ -316,7 +330,7 @@ function setWindowTitleFromActiveTab(host) {
  *     the updater page stays in front if it is shown
  */
 function activate(host, tab, keepUpdaterPage) {
-    if (tab.destroyed || tab.host !== host) {
+    if (tab.destroyed || tab.closingHidden || tab.host !== host) {
         return;
     }
     host.active = tab;
@@ -363,7 +377,7 @@ function activateRelative(host, which) {
 
 function focusTab(tab) {
     const win = tab.host.win;
-    if (win.isDestroyed()) {
+    if (win.isDestroyed() || tab.closingHidden) {
         return;
     }
     activate(tab.host, tab);
@@ -573,7 +587,7 @@ function addTab(host, options = {}) {
  */
 function moveTabToHost(tab, target) {
     const from = tab.host;
-    if (tab.destroyed || from === target || target.win.isDestroyed()) {
+    if (tab.destroyed || tab.closingHidden || from === target || target.win.isDestroyed()) {
         return;
     }
     const index = from.tabs.indexOf(tab);
@@ -658,15 +672,36 @@ function destroyTab(tab) {
     }
     tab.destroyed = true;
     const host = tab.host;
+    tabsByWebContentsId.delete(tab.webContentsId);
+    if (tab.closingHidden) {
+        // it left the strip and the window when it was closed: only its page is left to end
+        clearTimeout(tab._hiddenCloseTimer);
+        tab.closingHidden = false;
+        hiddenClosingTabs.delete(tab);
+        if (!tab.webContents.isDestroyed()) {
+            tab.webContents.close();
+        }
+        for (const listener of tab._closedListeners) {
+            listener();
+        }
+        return;
+    }
     const index = host.tabs.indexOf(tab);
     host.tabs.splice(index, 1);
-    tabsByWebContentsId.delete(tab.webContentsId);
     if (!host.win.isDestroyed()) {
         host.win.contentView.removeChildView(tab.view);
     }
     if (!tab.webContents.isDestroyed()) {
         // a window does this for its page, a view does not
         tab.webContents.close();
+    }
+    // Tabs that still finish their close out of sight must not outlive their window, and must not count as an
+    // open instance when the last tab of the app goes (the label registry is asked below).
+    const noTabLeftInApp = allTabs().length === 0;
+    for (const hidden of Array.from(hiddenClosingTabs)) {
+        if (noTabLeftInApp || (hidden.host === host && host.tabs.length === 0)) {
+            destroyTab(hidden);
+        }
     }
     const wasClosingWindow = host.closingAskedAt &&
         (Date.now() - host.closingAskedAt) < WINDOW_CLOSE_ANSWER_MAX_WAIT_MS;
@@ -707,10 +742,17 @@ function destroyTab(tab) {
  * answers with allow-close (or quits the app if it is the last instance).
  */
 function requestCloseTab(tab) {
-    if (tab.destroyed) {
+    if (tab.destroyed || tab.closingHidden) {
         return;
     }
     if (tab.hasCloseHandler && !tab.webContents.isDestroyed() && !tab.webContents.isCrashed()) {
+        const host = tab.host;
+        if (!tab.hasUnsavedChanges && host.tabs.length > 1 && !host.closingAskedAt) {
+            // Nothing to ask the user: the tab goes now, and its Phoenix finishes the close out of sight.
+            hideClosingTab(tab);
+            tab.webContents.send('close-requested');
+            return;
+        }
         if (tab.hasUnsavedChanges && tab.host && tab.host.active !== tab) {
             // shown, so that its unsaved changes prompt can be seen
             activate(tab.host, tab);
@@ -720,6 +762,79 @@ function requestCloseTab(tab) {
         return;
     }
     destroyTab(tab);
+}
+
+/**
+ * Takes a tab that is closing out of the strip and the window at once, while its Phoenix still saves its state
+ * and stops its node process. A busy page (one that is still starting, most of all) takes a second or two for
+ * that, and the tab stayed in the strip that long after its close button was clicked. Only for a tab without
+ * unsaved changes that is not the last one of its window: a prompt must be seen, and the last tab closes the
+ * window. The page is ended when it answers with allow-close, or after HIDDEN_CLOSE_MAX_WAIT_MS.
+ */
+function hideClosingTab(tab) {
+    const host = tab.host;
+    const index = host.tabs.indexOf(tab);
+    host.tabs.splice(index, 1);
+    tab.closingHidden = true;
+    tab._hiddenAtIndex = index;
+    hiddenClosingTabs.add(tab);
+    if (!host.win.isDestroyed()) {
+        host.win.contentView.removeChildView(tab.view);
+    }
+    if (host.active === tab) {
+        host.active = null;
+        activate(host, host.tabs[Math.min(index, host.tabs.length - 1)], true);
+    } else {
+        sendState(host);
+    }
+    tab._hiddenCloseTimer = setTimeout(() => {
+        endOrRestoreHiddenTab(tab).catch(err => console.error('Error ending a tab that closed out of sight:', err));
+    }, closeWaits.hiddenCloseMaxMs);
+}
+
+/**
+ * A tab that closes out of sight did not finish in time. A page that is stuck is ended. One that still reacts
+ * is waiting for the user: it shows a prompt the shell did not know of (Eg. unsaved changes that came between
+ * its last report and the click), so it is put back for the prompt to be seen.
+ */
+async function endOrRestoreHiddenTab(tab) {
+    let reacts = tab.hasUnsavedChanges;
+    if (!reacts && !tab.webContents.isDestroyed() && !tab.webContents.isCrashed()) {
+        reacts = await Promise.race([
+            tab.webContents.executeJavaScript('1').then(() => true, () => false),
+            new Promise(resolve => setTimeout(() => resolve(false), HIDDEN_CLOSE_PROBE_MS))
+        ]);
+    }
+    if (tab.destroyed || !tab.closingHidden) {
+        return;
+    }
+    if (reacts) {
+        restoreHiddenTab(tab);
+    } else {
+        destroyTab(tab);
+    }
+}
+
+/**
+ * Puts a tab that was closing out of sight back in its window. Its Phoenix did not go on with the close: it
+ * has unsaved changes after all (they came between the last report and the click), or it cancelled the close.
+ */
+function restoreHiddenTab(tab) {
+    if (tab.destroyed || !tab.closingHidden) {
+        return;
+    }
+    clearTimeout(tab._hiddenCloseTimer);
+    const host = tab.host;
+    if (host.win.isDestroyed()) {
+        destroyTab(tab);
+        return;
+    }
+    tab.closingHidden = false;
+    hiddenClosingTabs.delete(tab);
+    host.tabs.splice(Math.min(tab._hiddenAtIndex, host.tabs.length), 0, tab);
+    host.win.contentView.addChildView(tab.view);
+    layout(host);
+    activate(host, tab);
 }
 
 /**
@@ -735,7 +850,7 @@ async function offerForceCloseIfStuck(tab) {
     try {
         const reacts = await Promise.race([
             tab.webContents.executeJavaScript('1').then(() => true, () => true),
-            new Promise(resolve => setTimeout(() => resolve(false), TAB_STUCK_WAIT_MS))
+            new Promise(resolve => setTimeout(() => resolve(false), closeWaits.tabStuckMs))
         ]);
         if (reacts || tab.destroyed || tab.webContents.isDestroyed() || tab.webContents.isCrashed()) {
             return;
@@ -752,6 +867,14 @@ async function offerForceCloseIfStuck(tab) {
     } finally {
         tab.stuckCheckRunning = false;
     }
+}
+
+/**
+ * For the scripted checks only: other waits of a close, see closeWaits.
+ * @param {{tabStuckMs?: number, hiddenCloseMaxMs?: number}} [values] nothing for the waits of the app
+ */
+function setCloseWaitsForTest(values) {
+    Object.assign(closeWaits, { tabStuckMs: TAB_STUCK_WAIT_MS, hiddenCloseMaxMs: HIDDEN_CLOSE_MAX_WAIT_MS }, values);
 }
 
 function askNextTabToClose(host) {
@@ -1166,6 +1289,8 @@ module.exports = {
     destroyTab,
     forceCloseTab,
     cancelWindowClose,
+    restoreHiddenTab,
+    setCloseWaitsForTest,
     openProjectInTab,
     openProjectInNewWindow,
     openDefaultProjectInTab,

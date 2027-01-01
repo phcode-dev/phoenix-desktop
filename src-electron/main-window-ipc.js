@@ -464,6 +464,8 @@ function registerWindowIpcHandlers() {
         const tab = projectTabs.tabOf(event.sender);
         if (tab) {
             projectTabs.cancelWindowClose(tab.host);
+            // a tab that was closing out of sight stays after all
+            projectTabs.restoreHiddenTab(tab);
         }
     });
 
@@ -484,6 +486,10 @@ function registerWindowIpcHandlers() {
         }
         if (typeof info.hasUnsavedChanges === 'boolean') {
             tab.hasUnsavedChanges = info.hasUnsavedChanges;
+            if (info.hasUnsavedChanges) {
+                // it was closing out of sight: its unsaved changes prompt must be seen
+                projectTabs.restoreHiddenTab(tab);
+            }
         }
         if (typeof info.defaultProjectPath === 'string' && info.defaultProjectPath) {
             // what the + button of the tab strip opens
