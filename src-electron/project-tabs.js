@@ -43,6 +43,8 @@ const FREE_MEMORY_NEEDED_FOR_TAB_MB = 1024;
 // A tab whose page crashed is loaded again, unless its last crash was less than this ago.
 const TAB_CRASH_RELOAD_MIN_GAP_MS = 30000;
 const TAB_CRASH_RELOAD_DELAY_MS = 200;
+// A tab that was asked to close and whose page does not react for this long is taken as stuck.
+const TAB_STUCK_WAIT_MS = 5000;
 
 // When a window is closed, its tabs are asked one after the other. A tab that shows an unsaved changes prompt
 // holds the sequence. Phoenix tells us of a cancel with 'cancel-close'. A Phoenix build that does not, leaves
@@ -122,6 +124,8 @@ class Tab {
         this.hasCloseHandler = false;
         // when its page last crashed, 0 if never
         this.lastCrashAt = 0;
+        // true while a close request checks if the page is stuck, or asks the user about it
+        this.stuckCheckRunning = false;
         // reported by Phoenix with 'set-tab-info'
         this.hasUnsavedChanges = false;
         this.destroyed = false;
@@ -665,9 +669,42 @@ function requestCloseTab(tab) {
             activate(tab.host, tab);
         }
         tab.webContents.send('close-requested');
+        offerForceCloseIfStuck(tab).catch(err => console.error('Error checking a tab that was asked to close:', err));
         return;
     }
     destroyTab(tab);
+}
+
+/**
+ * A tab was asked to close. A page that is stuck never answers, and the tab would stay for ever: if the page
+ * does not react at all for a while, the user is offered to wait or to force close the tab. A page that shows
+ * its unsaved changes prompt does react, so this does not get in its way.
+ */
+async function offerForceCloseIfStuck(tab) {
+    if (tab.stuckCheckRunning) {
+        return;
+    }
+    tab.stuckCheckRunning = true;
+    try {
+        const reacts = await Promise.race([
+            tab.webContents.executeJavaScript('1').then(() => true, () => true),
+            new Promise(resolve => setTimeout(() => resolve(false), TAB_STUCK_WAIT_MS))
+        ]);
+        if (reacts || tab.destroyed || tab.webContents.isDestroyed() || tab.webContents.isCrashed()) {
+            return;
+        }
+        const answer = await dialog.showMessageBox(tab.host.win, {
+            type: 'warning', title: productName,
+            message: STRINGS.TAB_NOT_RESPONDING_TITLE.replace('{0}', tab.title),
+            detail: STRINGS.TAB_NOT_RESPONDING_MESSAGE,
+            buttons: [STRINGS.WAIT, STRINGS.FORCE_CLOSE], defaultId: 0, cancelId: 0
+        });
+        if (answer.response === 1 && !tab.destroyed) {
+            destroyTab(tab);
+        }
+    } finally {
+        tab.stuckCheckRunning = false;
+    }
 }
 
 function askNextTabToClose(host) {
@@ -817,6 +854,28 @@ async function pickFolderAndOpenInTab(host) {
     await openProjectInTab(host, result.filePaths[0]);
 }
 
+/**
+ * Closes the tab without asking its Phoenix instance, as a task manager would: for a tab that is stuck. The
+ * user is asked first, as unsaved changes are lost. The shell stops the node process of the tab.
+ * @return {Promise<boolean>} true if the tab was closed
+ */
+async function forceCloseTab(tab) {
+    if (tab.destroyed) {
+        return false;
+    }
+    const answer = await dialog.showMessageBox(tab.host.win, {
+        type: 'warning', title: productName,
+        message: STRINGS.FORCE_CLOSE_TAB_TITLE.replace('{0}', tab.title),
+        detail: STRINGS.FORCE_CLOSE_TAB_MESSAGE,
+        buttons: [STRINGS.CANCEL, STRINGS.FORCE_CLOSE], defaultId: 0, cancelId: 0
+    });
+    if (answer.response !== 1 || tab.destroyed) {
+        return false;
+    }
+    destroyTab(tab);
+    return true;
+}
+
 function showTabContextMenu(host, tab) {
     const index = host.tabs.indexOf(tab);
     const others = host.tabs.filter(other => other !== tab);
@@ -828,6 +887,8 @@ function showTabContextMenu(host, tab) {
             label: STRINGS.CLOSE_TABS_TO_RIGHT, enabled: toRight.length > 0,
             click: () => toRight.forEach(requestCloseTab)
         },
+        // the last resort, for a tab that does not answer: no question to its page
+        { label: STRINGS.FORCE_CLOSE_TAB, click: () => forceCloseTab(tab) },
         { type: 'separator' },
         // moving the only tab of a window to a new window would change nothing
         { label: STRINGS.MOVE_TAB_TO_NEW_WINDOW, enabled: host.tabs.length > 1, click: () => moveTabToNewWindow(tab) },
@@ -974,6 +1035,7 @@ module.exports = {
     focusTab,
     requestCloseTab,
     destroyTab,
+    forceCloseTab,
     cancelWindowClose,
     openProjectInTab,
     openProjectInNewWindow,
