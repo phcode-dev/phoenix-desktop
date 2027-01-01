@@ -48,6 +48,9 @@ jobs:
           cd ../phoenix
           npm ci
           npm run build
+          # the node side of Phoenix runs from the sources here: its packages, which `npm run serve` installs
+          cd src-node
+          npm install
 
       - name: Run project tab checks (linux)
         if: runner.os == 'Linux'
