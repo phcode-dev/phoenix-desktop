@@ -6,6 +6,7 @@
  *   node_modules/electron/dist/electron test-tabs/run-isolated.js --data=<dir> [--scenario=<outDir>] [--tabs=a,b]
  *
  * --scenario runs the checks below, writes results.json and screenshots to outDir and quits the app.
+ * --steps=word,word runs only the steps with one of the words in their name (and the setup steps).
  */
 const path = require('path');
 const fs = require('fs');
@@ -94,7 +95,16 @@ async function runScenario() {
     const out = { when: new Date().toISOString(), platform: process.platform, steps: {} };
     fs.mkdirSync(SCENARIO_DIR, { recursive: true });
     const save = () => fs.writeFileSync(path.join(SCENARIO_DIR, 'results.json'), JSON.stringify(out, null, 2));
+    // --steps=crash,stuck runs only the steps with one of these words in their name, and the steps that set
+    // things up for the others. Without it, all steps run: do that before a change is handed over.
+    const onlySteps = (arg('steps') || '').split(',').map(word => word.trim().toLowerCase()).filter(Boolean);
+    const SETUP_STEPS = ['first tab', 'open projects in new tabs', 'close the window: every tab is asked'];
     const step = async (name, fn) => {
+        const wanted = !onlySteps.length || SETUP_STEPS.some(setup => name.startsWith(setup)) ||
+            onlySteps.some(word => name.toLowerCase().includes(word));
+        if (!wanted) {
+            return;
+        }
         try { out.steps[name] = await fn(); } catch (e) { out.steps[name] = { error: String(e && e.stack || e) }; }
         log(`${name}:`, JSON.stringify(out.steps[name]).slice(0, 700));
         save();
@@ -385,6 +395,15 @@ async function runScenario() {
         return dir;
     };
 
+    // the steps below need some tabs of their own, whichever of them run
+    const ensureExtraTabs = async count => {
+        while (extra.filter(tab => !tab.destroyed).length < count) {
+            const tab = await projectTabs.openProjectInTab(host, newProjectDir('extra-' + extra.length));
+            extra.push(tab);
+            await waitReady(tab);
+        }
+    };
+
     await step('tab limits: a question above 5 tabs if memory is low, none at the hard limit', async () => {
         if (process.platform !== 'linux') {
             return { skipped: 'the low memory of this step is made up for Linux only' };
@@ -464,6 +483,7 @@ async function runScenario() {
     });
 
     await step('a tab whose page crashes: its phnode is stopped, the project loads again', async () => {
+        await ensureExtraTabs(1);
         const tab = extra[extra.length - 1];
         const result = { label: tab.label, project: tab.projectName, phnodeBefore: phnodeCount(), tabsBefore: projectTabs.allTabs().length };
         tab.webContents.forcefullyCrashRenderer();
@@ -485,6 +505,60 @@ async function runScenario() {
         await waitFor(() => tab.destroyed);
         extra.pop();
         result.closed = { phnode: phnodeCount(), tabs: projectTabs.allTabs().length };
+        return result;
+    });
+
+    await step('a tab whose page is stuck: close offers force close; Force Close Tab in the tab menu', async () => {
+        const { dialog, Menu, ipcMain } = require('electron');
+        const real = { show: dialog.showMessageBox, build: Menu.buildFromTemplate };
+        const asked = [];
+        let answer = 0;
+        let menu = null;
+        dialog.showMessageBox = async (win, options) => {
+            asked.push({ message: options.message, buttons: options.buttons });
+            return { response: answer };
+        };
+        Menu.buildFromTemplate = template => { menu = template; return { popup: () => {} }; };
+        // the page is busy for ever: it cannot answer a close request
+        const makeStuck = async tab => {
+            tab.webContents.executeJavaScript('setTimeout(() => { for (;;) {} }, 0); 1', true);
+            await sleep(1500);
+        };
+        await ensureExtraTabs(2);
+        const result = { phnodeBefore: phnodeCount(), tabsBefore: projectTabs.allTabs().length };
+        try {
+            const first = extra[extra.length - 1];
+            await makeStuck(first);
+            answer = 0;
+            projectTabs.requestCloseTab(first);
+            await waitFor(() => asked.length > 0, 15000);
+            await sleep(500);
+            result.closeThenWait = { asked: asked.splice(0), closed: first.destroyed };
+            ipcMain.emit('tab-strip-context-menu', { sender: host.win.webContents }, first.label);
+            const item = menu && menu.find(entry => entry.click && /force/i.test(entry.label));
+            result.menuItem = item && item.label;
+            await item.click();
+            result.menuCancel = { asked: asked.splice(0), closed: first.destroyed };
+            answer = 1;
+            await item.click();
+            await waitFor(() => first.destroyed);
+            result.menuForceClose = { asked: asked.splice(0), closed: first.destroyed };
+            extra.pop();
+
+            const second = extra[extra.length - 1];
+            await makeStuck(second);
+            projectTabs.requestCloseTab(second);
+            result.closeThenForce = { closed: await waitFor(() => second.destroyed, 15000), asked: asked.splice(0) };
+            extra.pop();
+            // the labels of the two tabs are free again, so force closed tabs do not use up the tab limit
+            const labels = await js(main, 'window.electronAPI.getWindowLabels()');
+            result.labelsFreed = !labels.includes(first.label) && !labels.includes(second.label);
+            result.after = { tabs: projectTabs.allTabs().length,
+                phnodeStopped: await waitFor(() => phnodeCount() === result.phnodeBefore - 2, 10000), phnode: phnodeCount() };
+        } finally {
+            dialog.showMessageBox = real.show;
+            Menu.buildFromTemplate = real.build;
+        }
         return result;
     });
 
