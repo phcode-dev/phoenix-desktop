@@ -581,7 +581,7 @@ async function runScenario() {
         return result;
     });
 
-    await step('a tab whose page is stuck: close offers force close; Force Close Tab in the tab menu', async () => {
+    await step('a tab whose page is stuck: a second close offers force close; Force Close Tab in the tab menu', async () => {
         const { dialog, Menu, ipcMain } = require('electron');
         const real = { show: dialog.showMessageBox, build: Menu.buildFromTemplate };
         const asked = [];
@@ -593,8 +593,8 @@ async function runScenario() {
         };
         Menu.buildFromTemplate = template => { menu = template; return { popup: () => {} }; };
         await ensureExtraTabs(2);
-        // the pages of this step never react, however long the shell waits for them
-        projectTabs.setCloseWaitsForTest({ tabStuckMs: 1000 });
+        // a second close counts at once here, not after the time a user has to let pass
+        projectTabs.setCloseWaitsForTest({ forceOfferAfterMs: 0 });
         const result = { phnodeBefore: phnodeCount(), tabsBefore: projectTabs.allTabs().length };
         try {
             const first = extra[extra.length - 1];
@@ -602,6 +602,10 @@ async function runScenario() {
             answer = 0;
             // with unsaved changes the tab stays in the strip while it is asked (a stuck page cannot report them)
             first.hasUnsavedChanges = true;
+            projectTabs.requestCloseTab(first);
+            // nothing is asked on the first close, however long the page takes: it may show a prompt
+            result.firstClose = { nothingAsked: await staysAway(() => asked.length > 0, 2000), closed: first.destroyed };
+            // the user closes it again: the page does not react, and the question says so
             projectTabs.requestCloseTab(first);
             await waitFor(() => asked.length > 0, 15000);
             // the answer was "Wait": the tab stays
@@ -622,6 +626,7 @@ async function runScenario() {
             await makeStuck(second);
             second.hasUnsavedChanges = true;
             projectTabs.requestCloseTab(second);
+            projectTabs.requestCloseTab(second);
             result.closeThenForce = { closed: await waitFor(() => second.destroyed, 15000), asked: asked.splice(0) };
             extra.pop();
             // the labels of the two tabs are free again, so force closed tabs do not use up the tab limit
@@ -629,6 +634,14 @@ async function runScenario() {
             result.labelsFreed = !labels.includes(first.label) && !labels.includes(second.label);
             result.after = { tabs: projectTabs.allTabs().length,
                 phnodeStopped: await waitFor(() => phnodeCount() === result.phnodeBefore - 2, 10000), phnode: phnodeCount() };
+            // the question for a page that does not react has "Wait" as its first button, in any language
+            const waitText = require('../shell-strings').STRINGS.WAIT;
+            const notResponding = asks => asks.length === 1 && asks[0].buttons[0] === waitText;
+            if (!result.firstClose.nothingAsked || result.firstClose.closed || !notResponding(result.closeThenWait.asked) ||
+                result.closeThenWait.closed || !result.menuForceClose.closed || !result.closeThenForce.closed ||
+                !notResponding(result.closeThenForce.asked) || !result.labelsFreed || !result.after.phnodeStopped) {
+                throw new Error('the force close of a stuck tab did not go as expected: ' + JSON.stringify(result));
+            }
         } finally {
             projectTabs.setCloseWaitsForTest();
             dialog.showMessageBox = real.show;
@@ -715,6 +728,34 @@ async function runScenario() {
             back: await waitFor(isBack, 20000),
             afterMs: Date.now() - askedAt, ended: tab.destroyed, inStrip: await inStrip(),
             prompt: await js(tab, promptShown), notHiddenAgain: tab.wasPutBack && !projectTabs.closesOutOfSight(tab) };
+        // The tab is closed again while its prompt is open. Its Phoenix is not asked a second time. Soon after
+        // the first close nothing happens; after a while a force close is offered, and "Cancel" keeps the tab.
+        const { dialog } = require('electron');
+        const realShow = dialog.showMessageBox;
+        const realSend = tab.webContents.send;
+        const asked = [];
+        let requests = 0;
+        dialog.showMessageBox = async (win, options) => { asked.push(options.message); return { response: 0 }; };
+        tab.webContents.send = (channel, ...rest) => {
+            if (channel === 'close-requested') { requests++; }
+            return realSend.call(tab.webContents, channel, ...rest);
+        };
+        try {
+            projectTabs.setCloseWaitsForTest({ forceOfferAfterMs: 10 * 60 * 1000 });
+            projectTabs.requestCloseTab(tab);
+            result.closedAgainSoon = { nothingOffered: await staysAway(() => asked.length > 0, 500),
+                kept: !tab.destroyed };
+            projectTabs.setCloseWaitsForTest({ forceOfferAfterMs: 0 });
+            projectTabs.requestCloseTab(tab, { fromPage: true });
+            result.closedAgainByPage = { nothingOffered: await staysAway(() => asked.length > 0, 500) };
+            projectTabs.requestCloseTab(tab);
+            result.closedAgainLater = { offered: await waitFor(() => asked.length > 0, 5000), asked: asked.slice(),
+                kept: !tab.destroyed, requestsToPhoenix: requests, prompt: await js(tab, promptShown) };
+        } finally {
+            projectTabs.setCloseWaitsForTest();
+            dialog.showMessageBox = realShow;
+            tab.webContents.send = realSend;
+        }
         // the answer in the prompt ends the tab, as for any tab
         await click('dontsave');
         result.closedByPrompt = await waitFor(() => tab.destroyed, 15000);
@@ -722,7 +763,11 @@ async function runScenario() {
         if (!result.reportedUnsaved || !result.cancel.hidden || !result.cancel.prompt || !result.cancel.back ||
             !result.cancel.inStrip || !result.timeout.hidden || !result.timeout.back || result.timeout.ended ||
             !result.timeout.inStrip || !result.timeout.prompt || !result.closedByPrompt ||
-            !result.notHiddenAgain || !result.hiddenWhenNotPutBack || !result.timeout.notHiddenAgain) {
+            !result.notHiddenAgain || !result.hiddenWhenNotPutBack || !result.timeout.notHiddenAgain ||
+            !result.closedAgainSoon.nothingOffered || !result.closedAgainSoon.kept ||
+            !result.closedAgainByPage.nothingOffered || !result.closedAgainLater.offered ||
+            !result.closedAgainLater.kept || result.closedAgainLater.requestsToPhoenix !== 0 ||
+            !result.closedAgainLater.prompt) {
             throw new Error('a tab with a prompt was not put back: ' + JSON.stringify(result));
         }
         return result;
@@ -902,9 +947,10 @@ async function runScenario() {
         const tabPrompt = await waitFor(() => js(dirty, `!!document.querySelector('.modal.instance .dialog-button[data-button-id="cancel"]')`).catch(() => false), 25000);
         const closeOfDirtyTab = { prompted: !!tabPrompt, shown: host.active === dirty, tabs: projectTabs.allTabs().length };
         await js(dirty, `document.querySelector('.modal.instance .dialog-button[data-button-id="cancel"]').click(); 1`);
-        // the prompt is gone
+        // the prompt is gone, and the shell has heard of the cancel
         await waitFor(() => js(dirty, `!document.querySelector('.modal.instance .dialog-button[data-button-id="cancel"]')`)
             .catch(() => false), 10000);
+        await waitFor(() => dirty.closeAskedAt === 0, 10000);
         projectTabs.activate(host, host.tabs[0]);
         host.win.close();
         // tabs without changes close; the dirty one shows the prompt

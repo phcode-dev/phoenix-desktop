@@ -43,8 +43,9 @@ const FREE_MEMORY_NEEDED_FOR_TAB_MB = 1024;
 // A tab whose page crashed is loaded again, unless its last crash was less than this ago.
 const TAB_CRASH_RELOAD_MIN_GAP_MS = 30000;
 const TAB_CRASH_RELOAD_DELAY_MS = 200;
-// A tab that was asked to close and whose page does not react for this long is taken as stuck.
-const TAB_STUCK_WAIT_MS = 5000;
+// When a force close is offered for a tab: a page that does not react within this time is taken as stuck, and
+// the user is told that it does not respond.
+const TAB_STUCK_WAIT_MS = 1000;
 
 // When a window is closed, its tabs are asked one after the other. A tab that shows an unsaved changes prompt
 // holds the sequence. Phoenix tells us of a cancel with 'cancel-close'. A Phoenix build that does not, leaves
@@ -55,9 +56,13 @@ const WINDOW_CLOSE_ANSWER_MAX_WAIT_MS = 15000;
 const HIDDEN_CLOSE_MAX_WAIT_MS = 10000;
 // how long a page gets to show that it still reacts, when it did not finish its close in that time
 const HIDDEN_CLOSE_PROBE_MS = 2000;
+// A tab that was asked to close and is still there: if the user closes it again after this time, a force close
+// is offered. Sooner than this a second click is a double click, or impatience, and does nothing.
+const FORCE_CLOSE_OFFER_AFTER_MS = 4000;
 // The two waits of a close as they are in use. The scripted checks (test-tabs) shorten them for their steps
 // with a page that never answers, which would else spend most of their time in these waits.
-const closeWaits = { tabStuckMs: TAB_STUCK_WAIT_MS, hiddenCloseMaxMs: HIDDEN_CLOSE_MAX_WAIT_MS };
+const closeWaits = { tabStuckMs: TAB_STUCK_WAIT_MS, hiddenCloseMaxMs: HIDDEN_CLOSE_MAX_WAIT_MS,
+    forceOfferAfterMs: FORCE_CLOSE_OFFER_AFTER_MS };
 
 // User visible text of the shell, in the language of Phoenix. See shell-strings.js.
 const STRINGS = shellStrings.STRINGS;
@@ -140,7 +145,6 @@ class Tab {
         // when its page last crashed, 0 if never
         this.lastCrashAt = 0;
         // true while a close request checks if the page is stuck, or asks the user about it
-        this.stuckCheckRunning = false;
         // reported by Phoenix with 'set-tab-info'
         this.hasUnsavedChanges = false;
         this.destroyed = false;
@@ -148,6 +152,9 @@ class Tab {
         this.closingHidden = false;
         // true once the tab was put back from a close out of sight: it is not taken out of sight again
         this.wasPutBack = false;
+        // when its Phoenix was asked to close, while that close is neither done nor cancelled; else 0
+        this.closeAskedAt = 0;
+        this.forceCloseOffered = false;
         this._hiddenCloseTimer = null;
         this._hiddenAtIndex = 0;
         this._closedListeners = [];
@@ -648,6 +655,7 @@ function onTabRendererGone(tab, details) {
     // there is no page to ask before a close, and nothing unsaved left in it
     tab.hasCloseHandler = false;
     tab.hasUnsavedChanges = false;
+    tab.closeAskedAt = 0;
     const now = Date.now();
     const crashedAgain = tab.lastCrashAt && (now - tab.lastCrashAt) < TAB_CRASH_RELOAD_MIN_GAP_MS;
     tab.lastCrashAt = now;
@@ -743,11 +751,16 @@ function destroyTab(tab) {
  * Closes a tab the way a window is closed: Phoenix is asked first if it registered a close handler, and it
  * answers with allow-close (or quits the app if it is the last instance).
  */
-function requestCloseTab(tab) {
+function requestCloseTab(tab, options) {
     if (tab.destroyed || tab.closingHidden) {
         return;
     }
     if (tab.hasCloseHandler && !tab.webContents.isDestroyed() && !tab.webContents.isCrashed()) {
+        if (tab.closeAskedAt) {
+            closeAgain(tab, !!(options && options.fromPage));
+            return;
+        }
+        tab.closeAskedAt = Date.now();
         if (closesOutOfSight(tab)) {
             // Nothing to ask the user: the tab goes now, and its Phoenix finishes the close out of sight.
             hideClosingTab(tab);
@@ -759,10 +772,28 @@ function requestCloseTab(tab) {
             activate(tab.host, tab);
         }
         tab.webContents.send('close-requested');
-        offerForceCloseIfStuck(tab).catch(err => console.error('Error checking a tab that was asked to close:', err));
         return;
     }
     destroyTab(tab);
+}
+
+/**
+ * A close of a tab whose Phoenix was asked already and has neither closed nor cancelled: it shows a prompt,
+ * or its close does not get done. It is not asked again: Phoenix is at it, and a second request made an older
+ * Phoenix ask the shell to close the tab, which asked Phoenix, without end. If the user closes the tab again
+ * after a while, they want it gone: a force close is offered, with its question about unsaved changes.
+ * @param {boolean} fromPage true if the page asked, not the user: nothing is offered then
+ */
+function closeAgain(tab, fromPage) {
+    if (tab.host && tab.host.active !== tab) {
+        // shown, so that its prompt can be seen
+        activate(tab.host, tab);
+    }
+    const waited = Date.now() - tab.closeAskedAt;
+    if (fromPage || waited < closeWaits.forceOfferAfterMs) {
+        return;
+    }
+    offerForceClose(tab).catch(err => console.error('Error offering to force close a tab:', err));
 }
 
 /**
@@ -851,21 +882,25 @@ function restoreHiddenTab(tab) {
 }
 
 /**
- * A tab was asked to close. A page that is stuck never answers, and the tab would stay for ever: if the page
- * does not react at all for a while, the user is offered to wait or to force close the tab. A page that shows
- * its unsaved changes prompt does react, so this does not get in its way.
+ * The user closed a tab again that was asked to close a while ago and is still there (see closeAgain): they
+ * are offered to force close it. Nothing is shown before that second close, as the tab may just show a prompt
+ * that waits for them. A page that does not react at all is stuck, and the question says so.
  */
-async function offerForceCloseIfStuck(tab) {
-    if (tab.stuckCheckRunning) {
+async function offerForceClose(tab) {
+    if (tab.forceCloseOffered) {
         return;
     }
-    tab.stuckCheckRunning = true;
+    tab.forceCloseOffered = true;
     try {
         const reacts = await Promise.race([
             tab.webContents.executeJavaScript('1').then(() => true, () => true),
             new Promise(resolve => setTimeout(() => resolve(false), closeWaits.tabStuckMs))
         ]);
-        if (reacts || tab.destroyed || tab.webContents.isDestroyed() || tab.webContents.isCrashed()) {
+        if (tab.destroyed || tab.webContents.isDestroyed() || tab.webContents.isCrashed()) {
+            return;
+        }
+        if (reacts) {
+            await forceCloseTab(tab);
             return;
         }
         const answer = await dialog.showMessageBox(tab.host.win, {
@@ -878,16 +913,18 @@ async function offerForceCloseIfStuck(tab) {
             destroyTab(tab);
         }
     } finally {
-        tab.stuckCheckRunning = false;
+        tab.forceCloseOffered = false;
     }
 }
 
 /**
  * For the scripted checks only: other waits of a close, see closeWaits.
- * @param {{tabStuckMs?: number, hiddenCloseMaxMs?: number}} [values] nothing for the waits of the app
+ * @param {{tabStuckMs?: number, hiddenCloseMaxMs?: number, forceOfferAfterMs?: number}} [values] nothing for the
+ *     waits of the app
  */
 function setCloseWaitsForTest(values) {
-    Object.assign(closeWaits, { tabStuckMs: TAB_STUCK_WAIT_MS, hiddenCloseMaxMs: HIDDEN_CLOSE_MAX_WAIT_MS }, values);
+    Object.assign(closeWaits, { tabStuckMs: TAB_STUCK_WAIT_MS, hiddenCloseMaxMs: HIDDEN_CLOSE_MAX_WAIT_MS,
+        forceOfferAfterMs: FORCE_CLOSE_OFFER_AFTER_MS }, values);
 }
 
 function askNextTabToClose(host) {

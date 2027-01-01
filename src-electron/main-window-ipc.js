@@ -213,7 +213,7 @@ function registerWindowIpcHandlers() {
         assertTrusted(event);
         const tab = projectTabs.tabOf(event.sender);
         if (tab) {
-            projectTabs.requestCloseTab(tab);
+            projectTabs.requestCloseTab(tab, { fromPage: true });
             return;
         }
         const win = BrowserWindow.fromWebContents(event.sender);
@@ -464,6 +464,8 @@ function registerWindowIpcHandlers() {
         const tab = projectTabs.tabOf(event.sender);
         if (tab) {
             projectTabs.cancelWindowClose(tab.host);
+            // its Phoenix is asked afresh at the next close
+            tab.closeAskedAt = 0;
             // a tab that was closing out of sight stays after all
             projectTabs.restoreHiddenTab(tab);
         }
