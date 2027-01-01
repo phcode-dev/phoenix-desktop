@@ -697,6 +697,12 @@ async function runScenario() {
         const isBack = () => !tab.closingHidden && host.tabs.includes(tab) && host.active === tab;
         result.cancel.back = await waitFor(isBack, 5000);
         result.cancel.inStrip = await inStrip();
+        // a tab that was put back is not taken out of sight a second time: it would leave and come back at
+        // every click on its close button
+        result.notHiddenAgain = tab.wasPutBack && !projectTabs.closesOutOfSight(tab);
+        // for the next part of this step, the tab is as one that was never put back
+        tab.wasPutBack = false;
+        result.hiddenWhenNotPutBack = projectTabs.closesOutOfSight(tab);
 
         // the same with the prompt left open: the page still reacts, so the tab comes back for the prompt
         tab.hasUnsavedChanges = false;
@@ -708,14 +714,15 @@ async function runScenario() {
         result.timeout = { hidden: tab.closingHidden && !host.tabs.includes(tab),
             back: await waitFor(isBack, 20000),
             afterMs: Date.now() - askedAt, ended: tab.destroyed, inStrip: await inStrip(),
-            prompt: await js(tab, promptShown) };
+            prompt: await js(tab, promptShown), notHiddenAgain: tab.wasPutBack && !projectTabs.closesOutOfSight(tab) };
         // the answer in the prompt ends the tab, as for any tab
         await click('dontsave');
         result.closedByPrompt = await waitFor(() => tab.destroyed, 15000);
         extra.pop();
         if (!result.reportedUnsaved || !result.cancel.hidden || !result.cancel.prompt || !result.cancel.back ||
             !result.cancel.inStrip || !result.timeout.hidden || !result.timeout.back || result.timeout.ended ||
-            !result.timeout.inStrip || !result.timeout.prompt || !result.closedByPrompt) {
+            !result.timeout.inStrip || !result.timeout.prompt || !result.closedByPrompt ||
+            !result.notHiddenAgain || !result.hiddenWhenNotPutBack || !result.timeout.notHiddenAgain) {
             throw new Error('a tab with a prompt was not put back: ' + JSON.stringify(result));
         }
         return result;
