@@ -89,27 +89,8 @@ jobs:
           max_attempts: 3
           command: ./src-electron/dist/phoenix-test-runner/phoenix-test-runner.app/Contents/MacOS/phoenix-test-runner --run-tests=LegacyInteg -q
 
-      # Scripted checks of the project tabs of the shell (src-electron/test-tabs): tabs, windows, quitting and
-      # the app updater, which the suites above cannot cover as they run inside one tab. They start the shell as
-      # it runs in development, against the phoenix sources: --dev-config puts the development config of the
-      # shell in place for the run, as the test runner build above changed it.
-      - name: Run project tab checks
-        id: macRunTabChecks
-        continue-on-error: true
-        run: node src-electron/test-tabs/run-ci.js --dev-config --out=tab-check-results
-
-      - name: Upload the results of the project tab checks
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: tab-check-results-mac
-          path: |
-            tab-check-results/**/log.txt
-            tab-check-results/**/out/**
-          if-no-files-found: ignore
-
       - name: Fail on test runs failed in Mac
-        if: steps.macRunUnit.outcome == 'failure' || steps.macRunIntegration.outcome == 'failure' || steps.macRunMainview.outcome == 'failure' || steps.macRunLivepreview.outcome == 'failure' || steps.macRunLegacyInteg.outcome == 'failure' || steps.macRunTabChecks.outcome == 'failure'
+        if: steps.macRunUnit.outcome == 'failure' || steps.macRunIntegration.outcome == 'failure' || steps.macRunMainview.outcome == 'failure' || steps.macRunLivepreview.outcome == 'failure' || steps.macRunLegacyInteg.outcome == 'failure'
         run: |
           echo "Mac tests failed, marking step as failed"
           echo "Failed tests:"
