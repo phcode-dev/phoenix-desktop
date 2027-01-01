@@ -2,7 +2,7 @@
  * Runs the scripted checks of the project tabs (run-isolated.js) and gives a verdict: exit code 0 only if
  * every run passed. For CI, and for a full check by hand before a change is handed over.
  *
- *   node src-electron/test-tabs/run-ci.js [--only=updater,together] [--out=<dir>] [--retries=1] [--light]
+ *   node src-electron/test-tabs/run-ci.js [--only=updater,together] [--out=<dir>] [--retries=1] [--light] [--dev-config]
  *
  * run-isolated.js starts the real shell with a profile of its own and drives it. The app quits by itself at
  * the end of a run, so its exit code says little; what the steps saw is in results.json, which is judged here.
@@ -166,7 +166,35 @@ function judge(run, exit, dir) {
     return problems;
 }
 
+/**
+ * --dev-config: the shell reads config-effective.json, which a build of the app or of the test runner
+ * rewrites. These checks need the development one (Phoenix from the sources in ../phoenix/src), so it is put
+ * in place for the runs as `npm install` does it, and what was there is put back afterwards.
+ * @returns {function} puts the config back
+ */
+function useDevConfig() {
+    const effectivePath = path.join(ELECTRON_DIR, 'config-effective.json');
+    const previous = fs.existsSync(effectivePath) ? fs.readFileSync(effectivePath) : null;
+    const config = JSON.parse(fs.readFileSync(path.join(ELECTRON_DIR, 'config.json'), 'utf8'));
+    config.version = JSON.parse(fs.readFileSync(path.join(ELECTRON_DIR, 'package.json'), 'utf8')).version;
+    fs.writeFileSync(effectivePath, JSON.stringify(config, null, 2));
+    return () => {
+        if (previous) {
+            fs.writeFileSync(effectivePath, previous);
+        }
+    };
+}
+
 async function main() {
+    const restoreConfig = process.argv.includes('--dev-config') ? useDevConfig() : () => {};
+    try {
+        return await runAll();
+    } finally {
+        restoreConfig();
+    }
+}
+
+async function runAll() {
     const only = (arg('only') || '').split(',').filter(Boolean);
     const retries = Number(arg('retries', '1'));
     const outRoot = arg('out') || fs.mkdtempSync(path.join(os.tmpdir(), 'phoenix-tab-checks-'));
@@ -198,10 +226,10 @@ async function main() {
         }
     }
     console.log(failed.length ? `\nFailed: ${failed.join(', ')}` : '\nAll project tab checks passed.');
-    process.exit(failed.length ? 1 : 0);
+    return failed.length ? 1 : 0;
 }
 
-main().catch(err => {
+main().then(code => process.exit(code), err => {
     console.error(err);
     process.exit(2);
 });
