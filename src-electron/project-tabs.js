@@ -81,6 +81,11 @@ function windowIpc() {
     return require('./main-window-ipc');
 }
 
+// required late: app-updater.js requires this module too
+function appUpdater() {
+    return require('./app-updater');
+}
+
 function samePath(a, b) {
     if (!a || !b) {
         return false;
@@ -251,6 +256,8 @@ function layout(host) {
     for (const tab of host.tabs) {
         tab.view.setBounds(bounds);
     }
+    // the updater page, while this window shows it, covers the tabs
+    appUpdater().setBounds(host, bounds);
 }
 
 /**
@@ -264,6 +271,10 @@ function setStrings(strings, locale) {
     }
 }
 
+function refreshAllStrips() {
+    hosts.forEach(sendState);
+}
+
 function sendState(host) {
     if (host.win.isDestroyed() || !host.stripReady) {
         return;
@@ -273,11 +284,16 @@ function sendState(host) {
             id: tab.label,
             title: tab.title,
             tooltip: tab.projectPath || tab.title,
-            active: tab === host.active,
+            // while the updater page is shown no project tab is the one on screen
+            active: tab === host.active && !appUpdater().isShownIn(host),
             // unsaved changes: the strip draws a dot in place of the close button
             dirty: tab.hasUnsavedChanges
         })),
         strings: Object.fromEntries(STRIP_PAGE_STRINGS.map(key => [key, STRINGS[key]])),
+        // the updater chip at the right end of the strip, see app-updater.js
+        updater: appUpdater().stripState(host),
+        // true while the window only waits for the install of an update at quit: nothing can be opened in it
+        closing: !!host.heldForInstall,
         platform: process.platform,
         captionMode: captionMode(),
         fullscreen: host.win.isFullScreen(),
@@ -293,7 +309,13 @@ function setWindowTitleFromActiveTab(host) {
     host.win.setTitle((tab && (tab.windowTitle || tab.title)) || productName);
 }
 
-function activate(host, tab) {
+/**
+ * @param {Host} host
+ * @param {Tab} tab
+ * @param {boolean} [keepUpdaterPage] the tab was not picked by the user (it takes the place of a closed one):
+ *     the updater page stays in front if it is shown
+ */
+function activate(host, tab, keepUpdaterPage) {
     if (tab.destroyed || tab.host !== host) {
         return;
     }
@@ -301,9 +323,14 @@ function activate(host, tab) {
     for (const other of host.tabs) {
         other.view.setVisible(other === tab);
     }
+    const updaterStays = !!keepUpdaterPage && appUpdater().isShownIn(host);
+    if (!updaterStays) {
+        // a project tab is picked: the updater page gives way (it keeps running, and stays as a chip)
+        appUpdater().detachFrom(host);
+    }
     setWindowTitleFromActiveTab(host);
     applyZoom(host);
-    if (host.win.isFocused()) {
+    if (host.win.isFocused() && !updaterStays) {
         tab.webContents.focus();
     }
     sendState(host);
@@ -424,12 +451,22 @@ function createHost(bounds) {
     win.on('focus', () => {
         lastFocusedHost = host;
         // the strip does not keep the keyboard
-        if (host.active && !host.active.destroyed) {
+        const updaterView = appUpdater().isShownIn(host) && appUpdater().getView();
+        if (updaterView && !updaterView.webContents.isDestroyed()) {
+            updaterView.webContents.focus();
+        } else if (host.active && !host.active.destroyed) {
             host.active.webContents.focus();
         }
     });
     win.on('close', (event) => {
+        if (host.heldForInstall) {
+            // it shows the install of the update, and goes away with the app when that is done
+            event.preventDefault();
+            return;
+        }
         if (host.tabs.length === 0) {
+            // the updater page lives on without this window
+            appUpdater().detachFrom(host);
             return;
         }
         // The window goes away with its last tab. Each tab is asked, so that it can prompt for unsaved changes.
@@ -437,6 +474,7 @@ function createHost(bounds) {
         askNextTabToClose(host);
     });
     win.on('closed', () => {
+        appUpdater().detachFrom(host);
         hosts.delete(host);
         if (lastFocusedHost === host) {
             lastFocusedHost = hosts.values().next().value || null;
@@ -635,13 +673,22 @@ function destroyTab(tab) {
     host.closingAskedAt = 0;
 
     if (host.tabs.length === 0) {
-        if (!host.win.isDestroyed()) {
+        host.active = null;
+        // This tab is still in the label registry (it leaves it below). If it is the only entry, nothing else
+        // is open and the app is about to quit: with an update waiting, the window stays and shows the updater
+        // page until the update is installed. The shell ends the app after that (see main.js).
+        const isLastWindowOfApp = windowIpc().registeredWindowCount() <= 1;
+        if (appUpdater().holdWindowForInstall(host, isLastWindowOfApp)) {
+            host.heldForInstall = true;
+            sendState(host);
+        } else if (!host.win.isDestroyed()) {
+            appUpdater().detachFrom(host);
             host.win.destroy();
         }
     } else {
         if (host.active === tab) {
             host.active = null;
-            activate(host, host.tabs[Math.min(index, host.tabs.length - 1)]);
+            activate(host, host.tabs[Math.min(index, host.tabs.length - 1)], true);
         } else {
             sendState(host);
         }
@@ -719,6 +766,37 @@ function askNextTabToClose(host) {
     requestCloseTab(tab);
 }
 
+/**
+ * File > Quit: closes every tab of every window. With several tabs the user is asked first. Each tab still
+ * prompts for its unsaved changes, and a cancel there keeps its window.
+ * @return {Promise<boolean>} false if the user said no
+ */
+async function quitAll(fromHost) {
+    const count = allTabs().length;
+    if (count > 1) {
+        const answer = await dialog.showMessageBox(fromHost.win, {
+            type: 'question', title: productName,
+            message: STRINGS.QUIT_ALL_TABS_TITLE.replace('{0}', count),
+            detail: STRINGS.QUIT_ALL_TABS_MESSAGE,
+            buttons: [STRINGS.CANCEL, STRINGS.QUIT_ALL_TABS_CONFIRM], defaultId: 1, cancelId: 0
+        });
+        if (answer.response !== 1) {
+            return false;
+        }
+    }
+    closeAllWindows();
+    return true;
+}
+
+/** Closes every project window. Each tab is asked, so each one still prompts for its unsaved changes. */
+function closeAllWindows() {
+    for (const host of Array.from(hosts)) {
+        if (!host.win.isDestroyed()) {
+            host.win.close();
+        }
+    }
+}
+
 function cancelWindowClose(host) {
     host.closingAskedAt = 0;
 }
@@ -729,6 +807,40 @@ function cancelWindowClose(host) {
  */
 function findTabWithProject(projectPath, exceptTab) {
     return allTabs().find(tab => tab !== exceptTab && samePath(tab.projectPath, projectPath)) || null;
+}
+
+/**
+ * The tab that takes a request of the OS to open files or folders: a second start of the app with arguments,
+ * "Open With", a file dropped on the dock icon. It is the tab whose project holds the first of them; if no
+ * project does, the active tab of the window the user used last, so that what opens shows up there.
+ * @param {string[]} openPaths absolute paths, may be empty
+ * @return {Tab|null} null if there is no tab
+ */
+function tabForOpenRequest(openPaths) {
+    const first = openPaths && openPaths[0];
+    let best = null;
+    if (first) {
+        const norm = p => {
+            const resolved = path.resolve(p);
+            return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+        };
+        const target = norm(first);
+        for (const tab of allTabs()) {
+            if (!tab.projectPath) {
+                continue;
+            }
+            const root = norm(tab.projectPath);
+            const holds = target === root || target.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+            if (holds && (!best || root.length > norm(best.projectPath).length)) {
+                best = tab;
+            }
+        }
+    }
+    if (best) {
+        return best;
+    }
+    const host = lastFocusedHost && !lastFocusedHost.win.isDestroyed() ? lastFocusedHost : null;
+    return (host && host.active) || allTabs()[0] || null;
 }
 
 function findTabWithProjectOfUrl(url) {
@@ -946,8 +1058,25 @@ function registerStripIpcHandlers() {
         }
         refocusActiveTab(host);
     });
+    // the updater chip: 'open' shows the updater page in this window, 'close' hides it again
+    ipcMain.on('tab-strip-updater', (event, action) => {
+        const host = hostOfStrip(event.sender);
+        if (!host || host.heldForInstall) {
+            return;
+        }
+        if (action === 'open') {
+            cancelWindowClose(host);
+            appUpdater().show(host);
+        } else if (action === 'close' && appUpdater().isShownIn(host)) {
+            appUpdater().hide();
+        }
+    });
+
     ipcMain.on('tab-strip-add', (event) => {
         const host = stripHost(event);
+        if (host.heldForInstall) {
+            return;
+        }
         openDefaultProjectInTab(host).catch(err => console.error('Could not open a project tab:', err));
     });
     ipcMain.on('tab-strip-reorder', (event, ids) => {
@@ -1043,6 +1172,11 @@ module.exports = {
     setDefaultProjectPath,
     findTabWithProject,
     findTabWithProjectOfUrl,
+    tabForOpenRequest,
+    quitAll,
+    closeAllWindows,
+    layout,
+    refreshAllStrips,
     canOpenOneMoreTab,
     sendState,
     setStrings,

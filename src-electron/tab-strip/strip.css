@@ -209,6 +209,91 @@ html, body {
     background: currentColor;
 }
 
+/* The app updater at the right end of the strip. A chip while its page has something to tell: the text and a
+   dot in the colour of the state, and the progress of a download as a line at its lower edge. */
+.upd {
+    --upd-accent: #4285F4;
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: none;
+    align-self: center;
+    max-width: 240px;
+    height: 26px;
+    margin: 0 10px 0 6px;
+    padding: 0 11px 0 9px;
+    border-radius: 13px;
+    background: rgba(255, 255, 255, .07);
+    color: var(--text-1);
+    font-size: 13px;
+    line-height: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    app-region: no-drag;
+}
+.upd[hidden] { display: none; }
+.upd:hover { background: rgba(255, 255, 255, .12); }
+.upd-icon { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--upd-accent); }
+.upd-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.upd-close { display: none; }
+.upd-bar { display: none; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: rgba(255, 255, 255, .12); }
+.upd-bar i { display: block; width: 0; height: 100%; background: var(--upd-accent); transition: width .3s; }
+.upd--downloading .upd-bar { display: block; }
+.upd--downloading .upd-icon, .upd--installing .upd-icon, .upd--checking .upd-icon {
+    width: 11px;
+    height: 11px;
+    border: 2px solid var(--upd-accent);
+    border-top-color: transparent;
+    background: transparent;
+    animation: upd-spin .9s linear infinite;
+}
+.upd--ready, .upd--uptodate { --upd-accent: #3fb950; }
+.upd--ready .upd-label { font-weight: 600; }
+.upd--failed { --upd-accent: #f0883e; }
+.upd--updated { --upd-accent: #a371f7; }
+@keyframes upd-spin { to { transform: rotate(360deg); } }
+
+/* While the updater page is shown in this window the chip is a tab, in the shape of the active project tab. */
+.upd--open {
+    align-self: flex-end;
+    max-width: none;
+    height: calc(var(--ptab-strip-h) - var(--ptab-top));
+    margin: 0 18px 0 14px;
+    padding: 0 10px 0 12px;
+    border-radius: var(--ptab-wing) var(--ptab-wing) 0 0;
+    background: var(--ptab-active-fill);
+    color: #fff;
+    font-size: var(--fs-tab);
+    font-weight: 500;
+    overflow: visible;
+}
+.upd--open:hover { background: var(--ptab-active-fill); }
+.upd--open .upd-close { display: block; margin-left: 4px; opacity: .85; }
+.upd--open .upd-bar { left: 12px; right: 12px; bottom: 4px; border-radius: 2px; }
+.upd--open::before,
+.upd--open::after {
+    content: "";
+    position: absolute;
+    bottom: 0;
+    width: var(--ptab-wing);
+    height: var(--ptab-wing);
+    background-color: var(--ptab-active-fill);
+    pointer-events: none;
+}
+.upd--open::before {
+    left: calc(var(--ptab-wing) * -1);
+    -webkit-mask-image: radial-gradient(circle var(--ptab-wing) at 0 0, transparent var(--ptab-wing), #000 var(--ptab-wing));
+    mask-image: radial-gradient(circle var(--ptab-wing) at 0 0, transparent var(--ptab-wing), #000 var(--ptab-wing));
+}
+.upd--open::after {
+    right: calc(var(--ptab-wing) * -1);
+    -webkit-mask-image: radial-gradient(circle var(--ptab-wing) at 100% 0, transparent var(--ptab-wing), #000 var(--ptab-wing));
+    mask-image: radial-gradient(circle var(--ptab-wing) at 100% 0, transparent var(--ptab-wing), #000 var(--ptab-wing));
+}
+/* The window waits for the install of an update at quit: its tabs are closed and nothing can be opened. */
+.closing .ptab-btn--add, .closing .upd-close { display: none; }
+
 /* macOS: the traffic lights of the OS sit in this box (78px inset). In full screen they are hidden. */
 .win-lights { display: none; flex: none; align-self: stretch; width: 78px; margin-top: calc(var(--ptab-top) * -1); }
 .os-mac .win-lights { display: block; }

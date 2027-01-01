@@ -91,4 +91,4 @@ function setStrings(strings, locale) {
     return changed;
 }
 
-module.exports = { STRINGS, loadSaved, setStrings };
+module.exports = { STRINGS, loadSaved, setStrings, getLocale: () => currentLocale };

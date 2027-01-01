@@ -18,6 +18,9 @@
     const list = document.querySelector(".ptabs-list");
     const listButton = document.querySelector(".ptab-btn--list");
     const addButton = document.querySelector(".ptab-btn--add");
+    const updater = document.querySelector(".upd");
+    const updaterLabel = updater.querySelector(".upd-label");
+    const updaterBar = updater.querySelector(".upd-bar i");
 
     let state = { tabs: [] };
     let drag = null;
@@ -61,8 +64,22 @@
             el.querySelector(".ptab-label").textContent = tab.title;
             list.appendChild(el);
         });
+        renderUpdater();
         updateOverflow();
         showActiveTab();
+    }
+
+    // The updater: a chip with the state of the app update, or a tab while the updater page is shown here.
+    function renderUpdater() {
+        const info = state.updater || {};
+        updater.hidden = !info.visible;
+        updater.className = "upd upd--" + (info.status || "idle") + (info.open ? " upd--open" : "");
+        updaterLabel.textContent = info.text || "";
+        updater.title = info.text || "";
+        updaterBar.style.width = (info.percent || 0) + "%";
+        document.body.classList.toggle("upd-open", !!info.open);
+        // the window only waits for the install of an update: nothing can be opened or closed in it
+        document.body.classList.toggle("closing", !!state.closing);
     }
 
     window.tabStrip.onState(function (newState) {
@@ -147,6 +164,15 @@
         }
         if (event.target.closest(".ptab-btn--add")) {
             window.tabStrip.add();
+            return;
+        }
+        if (event.target.closest(".upd")) {
+            const open = updater.classList.contains("upd--open");
+            if (event.target.closest(".upd-close")) {
+                window.tabStrip.updater("close");
+            } else if (!open) {
+                window.tabStrip.updater("open");
+            }
             return;
         }
         if (event.target.closest(".ptab-btn--list")) {
