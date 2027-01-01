@@ -250,7 +250,10 @@ function start() {
         hide();
         refreshStrips();
     });
-    webContents.loadURL(updaterUrl());
+    webContents.loadURL(updaterUrl()).catch(err => {
+        // a Phoenix from before the updater page does not have it: it updates by itself, as it did
+        console.error('The updater page could not be loaded:', err && err.message);
+    });
 }
 
 function registerIpcHandlers() {
