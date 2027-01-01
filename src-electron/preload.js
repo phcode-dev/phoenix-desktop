@@ -162,6 +162,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onCloseRequested: (callback) => ipcRenderer.on('close-requested', () => callback()),
     registerCloseHandler: () => ipcRenderer.invoke('register-close-handler'),
     allowClose: () => ipcRenderer.invoke('allow-close'),
+    // File > Quit: closes every project tab of every window, after a question if there are several
+    quitAllProjectTabs: () => ipcRenderer.invoke('quit-all-project-tabs'),
     // the user cancelled a close that the shell asked for with onCloseRequested
     cancelClose: () => ipcRenderer.invoke('cancel-close'),
 
@@ -187,11 +189,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sendHealthMetric: (payload) => ipcRenderer.send('send-health-metric', payload),
     onHealthMetric: (callback) => ipcRenderer.on('health-metric', (_event, payload) => callback(payload)),
 
-    // App updater APIs - just expose primitives, logic is in update-electron.js
+    // App updater primitives. The logic is in the updater page of Phoenix, see app-updater.js.
     getAppVersion: () => ipcRenderer.invoke('get-app-version'),
     isPackaged: () => ipcRenderer.invoke('is-packaged'),
     getExecutablePath: () => ipcRenderer.invoke('get-executable-path'),
     getInstalledAppPath: () => ipcRenderer.invoke('get-installed-app-path'),
-    setUpdateScheduled: (scheduled) => ipcRenderer.invoke('set-update-scheduled', scheduled),
-    getUpdateScheduled: () => ipcRenderer.invoke('get-update-scheduled')
+
+    // For a Phoenix instance: sends a command to the updater page. 'check' (Help > Check for Updates, also
+    // shows the page in this window), 'settings' with { metricsDisabled, darkTheme }, or 'updated' with
+    // { version, notes } (once, for an update that the updater of an older version installed).
+    updaterCommand: (command, data) => ipcRenderer.invoke('updater-command', command, data),
+
+    // For the updater page only, the shell ignores these calls from any other page.
+    onUpdaterCommand: (callback) => ipcRenderer.on('updater-command',
+        (_event, command, data) => callback(command, data)),
+    updaterReady: () => ipcRenderer.invoke('updater-ready'),
+    // state: { status, chipText, tabTitle, percent, installPending }, drawn in the tab strip
+    updaterSetState: (state) => ipcRenderer.invoke('updater-set-state', state),
+    updaterShow: () => ipcRenderer.invoke('updater-show'),
+    updaterHide: () => ipcRenderer.invoke('updater-hide'),
+    // the answer to the 'install-at-quit' command. result: { installed }
+    updaterQuitDone: (result) => ipcRenderer.invoke('updater-quit-done', result),
+    updaterRestartNow: () => ipcRenderer.invoke('updater-restart-now')
 });

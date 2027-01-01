@@ -95,6 +95,12 @@ function setupCloseHandler(win) {
     });
 }
 
+// How many windows are in the label registry: project tabs, Phoenix windows and extension windows (the test
+// runner is one). The app quits when the last of them is gone.
+function registeredWindowCount() {
+    return windowRegistry.size;
+}
+
 function registerWindowIpcHandlers() {
     // Get all window labels (mirrors Tauri's _get_window_labels)
     ipcMain.handle('get-window-labels', (event) => {
@@ -446,6 +452,13 @@ function registerWindowIpcHandlers() {
 
     // The page was asked to close (close-requested) and the user cancelled, Eg. in the unsaved changes prompt.
     // A project window that was closing stops asking its other tabs. Nothing to do for a normal window.
+    // File > Quit of a project tab: every tab of every window is closed, after a question if there are several
+    ipcMain.handle('quit-all-project-tabs', async (event) => {
+        assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        return tab ? projectTabs.quitAll(tab.host) : false;
+    });
+
     ipcMain.handle('cancel-close', (event) => {
         assertTrusted(event);
         const tab = projectTabs.tabOf(event.sender);
@@ -573,6 +586,6 @@ function setOnAllWindowsClosed(callback) {
 }
 
 module.exports = {
-    registerWindowIpcHandlers, registerWindow, getWindowLabel, setOnAllWindowsClosed,
+    registerWindowIpcHandlers, registerWindow, getWindowLabel, setOnAllWindowsClosed, registeredWindowCount,
     getNextPhoenixWindowLabel, hasFreePhoenixWindowLabel
 };

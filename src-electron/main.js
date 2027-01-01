@@ -22,6 +22,7 @@ const { registerWindowIpcHandlers, setOnAllWindowsClosed } = require('./main-win
 const { assertTrusted } = require('./ipc-security');
 const { getWindowOptions, trackWindowState } = require('./window-state');
 const projectTabs = require('./project-tabs');
+const appUpdater = require('./app-updater');
 const { gaMetricsURL, version, productName } = require('./config');
 
 // Windows: Chromium marks a window that is covered by other windows (or shown on a locked or disconnected
@@ -99,9 +100,6 @@ function getSrcNodePath() {
 // In-memory key-value store shared across all windows (mirrors Tauri's put_item/get_all_items)
 // Used for multi-window storage synchronization - ONLY for use by storage.js
 const sharedStorageMap = new Map();
-
-// Update scheduled flag - shared across all windows for app updater
-let updateScheduled = false;
 
 // Hidden metrics window for Google Analytics
 let metricsWindow = null;
@@ -292,10 +290,15 @@ registerFsIpcHandlers();
 registerCredIpcHandlers();
 registerWindowIpcHandlers();
 projectTabs.registerStripIpcHandlers();
+appUpdater.registerIpcHandlers();
 
-// Quit when all registered Phoenix windows are closed (metrics window doesn't count)
+// Quit when all registered Phoenix windows are closed (the metrics window and the updater page don't count).
+// The shell is the one to know that the app is about to quit, so this is where a scheduled app update is
+// installed: the updater page does it and the app ends when it is done.
 setOnAllWindowsClosed(() => {
-    gracefulShutdown(0);
+    appUpdater.installAtQuit()
+        .catch(err => console.error('Error installing the update at quit:', err))
+        .then(() => gracefulShutdown(0));
 });
 
 /**
@@ -397,17 +400,6 @@ ipcMain.handle('get-installed-app-path', (event) => {
     return null;
 });
 
-// Update scheduled state - shared across windows for multi-window update persistence
-ipcMain.handle('set-update-scheduled', (event, scheduled) => {
-    assertTrusted(event);
-    updateScheduled = scheduled;
-});
-
-ipcMain.handle('get-update-scheduled', (event) => {
-    assertTrusted(event);
-    return updateScheduled;
-});
-
 // Handle quit request from renderer
 app.on('quit-requested', (exitCode) => {
     gracefulShutdown(exitCode);
@@ -420,11 +412,16 @@ function sendSingleInstanceEventToWindows(payload) {
             win.webContents.send('single-instance', payload);
         }
     });
-    projectTabs.allTabs().forEach(tab => {
-        if (!tab.webContents.isDestroyed()) {
-            tab.webContents.send('single-instance', payload);
-        }
-    });
+    // Of the project tabs only one gets the request: the tab of the project that holds the file or folder, else
+    // the active tab of the window the user used last. "targeted" tells that Phoenix instance to act on it even
+    // if it is not the primary one. What it opens then lands in its own window.
+    const args = (payload && payload.args) || [];
+    const openPaths = args.slice(1).filter(arg => typeof arg === 'string' && arg && !arg.startsWith('-'))
+        .map(arg => path.resolve((payload && payload.cwd) || process.cwd(), arg));
+    const target = projectTabs.tabForOpenRequest(openPaths);
+    if (target && !target.webContents.isDestroyed()) {
+        target.webContents.send('single-instance', { ...payload, targeted: true });
+    }
 }
 
 // macOS: Finder "Open With", a double click on a file of ours, or a file dropped on the dock icon.
@@ -518,6 +515,7 @@ app.whenReady().then(async () => {
     await portTauriCredentialsBeforeFirstWindow(appDataDir);
     await createMetricsWindow();
     await createWindow();
+    appUpdater.start();
 });
 
 app.on('window-all-closed', () => {

@@ -19,6 +19,14 @@
         <div class="ptabs-list"></div>
         <button class="ptab-btn ptab-btn--add" title="New Tab">+</button>
         <div class="ptabs-drag"></div>
+        <!-- The app updater (../app-updater.js): a chip while its page has something to tell, a tab while
+             its page is shown in this window. -->
+        <div class="upd" hidden>
+            <span class="upd-icon"></span>
+            <span class="upd-label"></span>
+            <span class="upd-bar"><i></i></span>
+            <button class="ptab-close upd-close" tabindex="-1">&times;</button>
+        </div>
         <div class="caption">
             <span data-action="minimize" title="Minimize"><svg viewBox="0 0 10 10" width="10" height="10"><path
                 d="M0 5h10" stroke="currentColor"/></svg></span>

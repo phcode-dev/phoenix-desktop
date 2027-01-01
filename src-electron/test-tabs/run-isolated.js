@@ -22,6 +22,8 @@ if (!DATA_DIR) {
     process.exit(2);
 }
 fs.mkdirSync(DATA_DIR, { recursive: true });
+// the updater page does nothing on its own (no check, no download): the steps drive it
+process.env.PHOENIX_UPDATER_TEST = '1';
 process.env.XDG_DATA_HOME = path.join(DATA_DIR, 'xdg-data');
 fs.mkdirSync(process.env.XDG_DATA_HOME, { recursive: true });
 if (process.platform === 'win32') {
@@ -570,6 +572,100 @@ async function runScenario() {
         return { before, removed, stopped, after: { tabs: projectTabs.allTabs().length, phnode: phnodeCount() } };
     });
 
+    await step('second launch and open with: folders and files go to the right tab', async () => {
+        const os = require('os');
+        const launch = (args, cwd) => app.emit('second-instance', {}, [process.execPath, ...args], cwd || os.tmpdir());
+        const hostsNow = () => Array.from(new Set(projectTabs.allTabs().map(tab => tab.host)));
+        const state = () => ({ tabs: projectTabs.allTabs().length, windows: hostsNow().length,
+            active: host.active && host.active.projectName });
+        const currentFile = tab => js(tab, `(() => { const d = brackets.getModule("document/DocumentManager")
+            .getCurrentDocument(); return d ? d.file.fullPath : null; })()`).catch(() => null);
+        const tabsShowing = async name => {
+            const labels = [];
+            for (const tab of projectTabs.allTabs()) {
+                if (String(await currentFile(tab)).endsWith(name)) { labels.push(`${tab.label} (${tab.projectName})`); }
+            }
+            return labels;
+        };
+        const made = [];
+        const tabOf = async dir => {
+            await waitFor(() => projectTabs.findTabWithProject(dir), 60000);
+            const tab = projectTabs.findTabWithProject(dir);
+            if (tab) { made.push(tab); await waitReady(tab); }
+            return tab;
+        };
+        const result = { start: state() };
+
+        const dirA = newProjectDir('launch-a');
+        launch([dirA]);
+        const tabA = await tabOf(dirA);
+        result.folder = { ...state(), opened: !!tabA, isActive: !!tabA && host.active === tabA,
+            inThisWindow: !!tabA && tabA.host === host };
+
+        projectTabs.activate(host, main);
+        launch([dirA]);
+        await sleep(5000);
+        result.sameFolderAgain = { ...state(), isActive: host.active === tabA };
+
+        const dirB = newProjectDir('launch-b');
+        launch(['project-launch-b'], SCENARIO_DIR);
+        const tabB = await tabOf(dirB);
+        result.relativeFolder = { ...state(), opened: !!tabB, isActive: !!tabB && host.active === tabB };
+
+        // a file of a project that is open in a tab, while another tab is the active one
+        fs.writeFileSync(path.join(dirA, 'in-project.txt'), 'in project a');
+        projectTabs.activate(host, main);
+        launch([path.join(dirA, 'in-project.txt')]);
+        await waitFor(async () => (await tabsShowing('in-project.txt')).length > 0, 15000);
+        await sleep(1500);
+        result.fileOfOpenProject = { ...state(), openedIn: await tabsShowing('in-project.txt') };
+
+        // a file that is in no open project, while a tab that is not the first is the active one
+        const loose = path.join(SCENARIO_DIR, 'loose-file.txt');
+        fs.writeFileSync(loose, 'loose');
+        if (tabB) { projectTabs.activate(host, tabB); }
+        launch([loose]);
+        await waitFor(async () => (await tabsShowing('loose-file.txt')).length > 0, 15000);
+        await sleep(1500);
+        result.fileOfNoProject = { ...state(), openedIn: await tabsShowing('loose-file.txt') };
+
+        // the app started again with nothing to open
+        const before = projectTabs.allTabs().slice();
+        launch([]);
+        await sleep(8000);
+        const addedTabs = projectTabs.allTabs().filter(tab => !before.includes(tab));
+        for (const tab of addedTabs) { await waitReady(tab); made.push(tab); }
+        result.noArguments = { ...state(), added: addedTabs.map(tab => `${tab.label} (${tab.projectName})`),
+            sameProjectTwice: addedTabs.some(tab => before.some(other => other.projectPath === tab.projectPath)) };
+
+        // with two windows, the folder goes to the window the user used last
+        const dirC = newProjectDir('launch-c');
+        await projectTabs.openProjectInNewWindow(host, dirC, false);
+        const tabC = await tabOf(dirC);
+        if (tabC) {
+            tabC.host.win.focus();
+            await sleep(1000);
+            const dirD = newProjectDir('launch-d');
+            launch([dirD]);
+            const tabD = await tabOf(dirD);
+            result.twoWindows = { ...state(), opened: !!tabD, inSecondWindow: !!tabD && tabD.host === tabC.host,
+                lastFocusedIsSecond: projectTabs.getLastFocusedHost() === tabC.host };
+        }
+
+        // macOS: Finder sends open-file for "Open With"
+        if (process.platform === 'darwin') {
+            const dirE = newProjectDir('launch-e');
+            app.emit('open-file', { preventDefault: () => {} }, dirE);
+            const tabE = await tabOf(dirE);
+            result.macOpenFile = { ...state(), opened: !!tabE };
+        }
+
+        made.filter(tab => !tab.destroyed).forEach(tab => projectTabs.destroyTab(tab));
+        await sleep(1500);
+        result.end = state();
+        return result;
+    });
+
     await step('the strip follows the zoom of Phoenix', async () => {
         const probe = async () => ({ hostZoom: host.zoom, stripZoom: host.win.webContents.getZoomFactor(),
             tabZoom: host.active.webContents.getZoomFactor(), tabY: host.active.view.getBounds().y,
@@ -650,28 +746,189 @@ async function runScenario() {
     }, 500);
     dontSave.unref();
 
+    const appUpdater = require('../app-updater');
+    const updaterJs = code => appUpdater.getView().webContents.executeJavaScript(code, true);
+    const chip = h => stripJs(h, `(() => { const e = document.querySelector('.upd'); return { hidden: e.hidden,
+        cls: e.className, text: e.querySelector('.upd-label').textContent,
+        activeTabs: document.querySelectorAll('.ptab--active').length }; })()`);
+
+    await step('updater: chip in the strip, page as a tab, help menu command', async () => {
+        const r = {};
+        // earlier steps may have closed the first tab and the first window: any tab of any window will do
+        const ed = projectTabs.allTabs()[0];
+        const host = ed.host;
+        // another tab of the window is the active one: it is closed below, under the updater page
+        const another = host.tabs.find(tab => tab !== ed);
+        if (another) {
+            projectTabs.activate(host, another);
+        }
+        r.pageReady = await waitFor(async () => !!(await updaterJs('!!window.updaterTest').catch(() => false)), 60000);
+        r.idle = await chip(host);
+        // a download: the chip shows it in every window, no page
+        await updaterJs(`window.updaterTest.setState({ status: 'downloading', version: '99.0.0', percent: 40,
+            totalMB: 100, notes: '## What is new\\n- **tabs**\\n- [a link](https://phcode.dev)' }); 1`);
+        await waitFor(async () => !(await chip(host)).hidden, 5000);
+        r.downloading = await chip(host);
+        r.shotChip = await shot(host, '7-updater-chip.png');
+        // a click on the chip: the page is shown as a tab, no project tab is the active one
+        await stripJs(host, `document.querySelector('.upd').click(); 1`);
+        await waitFor(() => appUpdater.isShownIn(host), 5000);
+        await sleep(600);
+        r.open = await chip(host);
+        r.pageBounds = appUpdater.getView().getBounds();
+        r.pageText = await updaterJs(`document.getElementById('page').innerText.slice(0, 200)`);
+        r.pageTheme = await updaterJs(`({ light: document.documentElement.classList.contains('light'),
+            font: getComputedStyle(document.body).fontFamily.slice(0, 30), notes: !!document.querySelector('.notes li strong') })`);
+        r.shotPage = await shot(host, '8-updater-page.png');
+        // a project tab that closes under the page (not the last one) does not take the page away
+        if (host.tabs.length > 1) {
+            projectTabs.destroyTab(host.active);
+            await sleep(500);
+            r.staysWhenATabCloses = appUpdater.isShownIn(host) && (await chip(host)).activeTabs === 0;
+        } else {
+            r.staysWhenATabCloses = true;
+        }
+        // its close button: back to the project tab, the download goes on as a chip
+        await stripJs(host, `document.querySelector('.upd-close').click(); 1`);
+        await waitFor(() => !appUpdater.isShownIn(host), 5000);
+        r.closed = await chip(host);
+        // picking a project tab also hides the page
+        await stripJs(host, `document.querySelector('.upd').click(); 1`);
+        await waitFor(() => appUpdater.isShownIn(host), 5000);
+        projectTabs.activate(host, host.tabs[0]);
+        r.hiddenByTab = !appUpdater.isShownIn(host);
+        // the editor: the theme reaches the page, and Help > Check for Updates shows the page in its window
+        r.editorCommand = await js(ed, `!!brackets.getModule("command/CommandManager").get("help.checkUpdates")`);
+        await js(ed, `window.electronAPI.updaterCommand("settings", { darkTheme: false }); 1`);
+        r.lightTheme = await waitFor(async () => await updaterJs(`document.documentElement.classList.contains('light')`), 5000);
+        await js(ed, `window.electronAPI.updaterCommand("settings", { darkTheme: true }); 1`);
+        r.darkTheme = await waitFor(async () => !(await updaterJs(`document.documentElement.classList.contains('light')`)), 5000);
+        await js(ed, `brackets.getModule("command/CommandManager").execute("help.checkUpdates"); 1`);
+        r.shownByCommand = await waitFor(() => appUpdater.isShownIn(ed.host), 5000);
+        // a tab may not drive the page as the page itself
+        r.tabCannotSetState = await js(ed, `window.electronAPI.updaterSetState({ status: 'ready', chipText: 'x', installPending: true }).then(() => 1)`)
+            .then(() => appUpdater.getState().chipText !== 'x');
+        // after an update: "what's new" with its button, which hides the page and the chip
+        await updaterJs(`window.updaterTest.setState({ status: 'updated', version: '99.0.0', notes: '## New\\n- thing' }); 1`);
+        await sleep(500);
+        r.updated = await chip(ed.host);
+        r.shotUpdated = await shot(ed.host, '9-updater-whats-new.png');
+        await updaterJs(`document.querySelector('[data-action="close"]').click(); 1`);
+        await waitFor(() => !appUpdater.isShownIn(ed.host), 5000);
+        await sleep(300);
+        r.afterGotIt = await chip(ed.host);
+        // The first start after an update that an older version installed: the editor finds the note of the
+        // old updater in its view state, hands it to the page ("what's new" is shown) and removes it.
+        await js(ed, `(() => { const P = brackets.getModule("preferences/PreferencesManager");
+            P.setViewState("PH_LAST_UPDATE_DESCRIPTION", { updateVersion: Phoenix.metadata.apiVersion,
+                releaseNotesMarkdown: "## From the old updater" });
+            P.setViewState("PH_UPDATE_AVAILABLE", true); })(); 1`);
+        const reloaded = new Promise(resolve => ed.webContents.once('did-finish-load', resolve));
+        ed.webContents.reload();
+        await reloaded;
+        await waitReady(ed);
+        r.oldUpdateShown = await waitFor(() => appUpdater.getState().status === 'updated' && appUpdater.isShownIn(ed.host), 30000);
+        r.oldUpdateText = await updaterJs(`document.getElementById('page').innerText.slice(0, 120)`);
+        r.oldStateCleared = await js(ed, `(() => { const P = brackets.getModule("preferences/PreferencesManager");
+            return !P.getViewState("PH_LAST_UPDATE_DESCRIPTION") && !P.getViewState("PH_UPDATE_AVAILABLE"); })()`);
+        await updaterJs(`document.querySelector('[data-action="close"]').click(); 1`);
+        await waitFor(() => !appUpdater.isShownIn(ed.host), 5000);
+        r.ok = r.staysWhenATabCloses && r.oldUpdateShown && r.oldStateCleared && r.oldUpdateText.includes('From the old updater') &&
+            r.pageReady && r.idle.hidden && !r.downloading.hidden && r.open.cls.includes('upd--open') &&
+            r.open.activeTabs === 0 && r.closed.activeTabs === 1 && r.hiddenByTab && r.editorCommand &&
+            r.lightTheme && r.darkTheme && r.shownByCommand && r.tabCannotSetState && r.afterGotIt.hidden;
+        return r;
+    });
+
     await step('close the window: every tab is asked, the app quits', async () => {
         const before = { tabs: projectTabs.allTabs().length, phnode: phnodeCount() };
         out.steps['close the window (before)'] = before;
-        // The app update is installed by the quit time handler of Phoenix. Every tab has its own; only the
-        // last instance to close may run it, once. A stand-in handler tells us which tabs ran theirs.
-        const ranUpdateHandler = [];
-        out.steps['close the window (tabs that ran the quit time update handler)'] = ranUpdateHandler;
-        for (const tab of projectTabs.allTabs()) {
-            tab.webContents.on('page-title-updated', (event, title) => {
-                if (title.includes('QUIT_TIME_UPDATE_HANDLER')) {
-                    ranUpdateHandler.push(tab.label);
+        // The app update is installed by the updater page, when the shell asks for it at quit: once, after the
+        // last tab is gone. A stand-in for the installer of the platform counts the installs.
+        const installs = [];
+        out.steps['close the window (installs of the update at quit)'] = installs;
+        if (arg('close')) {
+            const dir = newProjectDir('second-window');
+            await projectTabs.openProjectInNewWindow(host, dir, false);
+            await waitFor(() => projectTabs.findTabWithProject(dir), 60000);
+            const tab = projectTabs.findTabWithProject(dir);
+            if (tab) { await waitReady(tab); }
+            before.tabs = projectTabs.allTabs().length;
+            before.hostWindows = new Set(projectTabs.allTabs().map(t => t.host)).size;
+        }
+        if (arg('update') !== 'none') {
+            const updaterPage = appUpdater.getView().webContents;
+            updaterPage.on('page-title-updated', (event, title) => {
+                if (title.startsWith('UPDATE_INSTALL')) {
+                    // what was open when the install ran, and what the last window showed
+                    installs.push({ title, tabsOpen: projectTabs.allTabs().length,
+                        heldWindows: BrowserWindow.getAllWindows().filter(w => !w.isDestroyed() && w.isVisible()).length,
+                        strip: appUpdater.getState().status });
                     save();
                 }
             });
-            await js(tab, `Phoenix.app.registerQuitTimeAppUpdateHandler(async () => {
-                document.title = 'QUIT_TIME_UPDATE_HANDLER'; await new Promise(r => setTimeout(r, 500)); }); 1`);
+            await updaterJs(`window.updaterTest.setPlatformInstall(async () => {
+                document.title = 'UPDATE_INSTALL_START'; await new Promise(r => setTimeout(r, 1500));
+                document.title = 'UPDATE_INSTALL_END'; });
+                window.updaterTest.scheduleUpdate({ version: '99.0.0', releaseNotesMarkdown: '## Notes\\n- one' }); 1`);
+            before.updaterState = await waitFor(() => appUpdater.getState().installPending, 10000) && appUpdater.getState();
         }
         before.windows = BrowserWindow.getAllWindows().map(w => w.getTitle());
         before.labels = await js(projectTabs.allTabs()[0], 'window.electronAPI.getWindowLabels()');
         before.instanceCount = await js(projectTabs.allTabs()[0], 'Phoenix.app.getPhoenixInstanceCount()');
         save();
-        host.win.close();
+        // --close=one-by-one | together | quit | file-quit: with a second window, how the windows go away
+        const closeMode = arg('close');
+        const other = projectTabs.allTabs().find(tab => tab.host !== host);
+        if (closeMode === 'one-by-one' && other) {
+            other.host.win.close();
+            before.secondWindowClosed = await waitFor(() => other.destroyed, 30000);
+            before.installsAfterSecondWindow = installs.slice();
+            save();
+            host.win.close();
+        } else if (closeMode === 'together' && other) {
+            other.host.win.close();
+            host.win.close();
+        } else if (closeMode === 'file-quit') {
+            // File > Quit in one tab: a question with the number of tabs, then every window closes
+            const { dialog } = require('electron');
+            const asked = [];
+            let answer = 0;
+            dialog.showMessageBox = async (win, options) => {
+                asked.push({ message: options.message, buttons: options.buttons });
+                return { response: answer };
+            };
+            const quit = () => js(main, `brackets.getModule("command/CommandManager").execute("file.quit"); 1`);
+            await quit();
+            await waitFor(() => asked.length > 0, 10000);
+            await sleep(2500);
+            before.fileQuitCancel = { asked: asked.splice(0), tabs: projectTabs.allTabs().length };
+            save();
+            answer = 1;
+            await quit();
+        } else if (closeMode === 'extension-window') {
+            // An extension window (the test runner is one) lives on without tabs: the app must keep running
+            // with it, and no update may be installed under it.
+            await js(main, `Phoenix.app.openURLInPhoenixWindow("about:blank", { width: 500, height: 400 }); 1`);
+            await waitFor(async () => (await js(main, 'window.electronAPI.getWindowLabels()')).some(l => l.startsWith('extn-')), 10000);
+            before.labelsWithExtension = await js(main, 'window.electronAPI.getWindowLabels()');
+            save();
+            if (other) { other.host.win.close(); }
+            host.win.close();
+            await waitFor(() => projectTabs.allTabs().length === 0, 40000);
+            await sleep(3000);
+            out.steps['close the window (extension window left)'] = { tabsLeft: projectTabs.allTabs().length,
+                appStillRunning: true, windowsLeft: BrowserWindow.getAllWindows().map(w => w.getTitle() || w.webContents.getURL()),
+                installs: installs.slice(), phnode: phnodeCount() };
+            save();
+            // the app quits when that window is closed too
+            // (not the hidden metrics window, which the user cannot close either)
+            BrowserWindow.getAllWindows().filter(w => w.isVisible()).forEach(w => w.close());
+        } else if (closeMode === 'quit') {
+            app.quit();
+        } else {
+            host.win.close();
+        }
         // the app exits when the last tab is gone; if it does not, report what is left
         await sleep(25000);
         return { stillRunning: true, tabsLeft: projectTabs.allTabs().length, phnode: phnodeCount() };
@@ -689,6 +946,22 @@ if (SCENARIO_DIR) {
         await waitFor(() => projectTabs.allTabs().length > 0);
         for (const p of TABS) {
             await projectTabs.openProjectInTab(projectTabs.getLastFocusedHost(), p);
+        }
+        // --updater=ready|downloading|updated|failed|uptodate|available: the updater page in that state, to look at
+        const updaterStatus = arg('updater');
+        if (updaterStatus) {
+            const appUpdater = require('../app-updater');
+            const page = () => appUpdater.getView().webContents;
+            await waitFor(async () => !!(await page().executeJavaScript('!!window.updaterTest').catch(() => false)), 60000);
+            const notes = '## What is new in 99.0.0\\n### Project tabs\\n- Open several projects side by side, each in its own tab.\\n' +
+                '- `Ctrl+T` opens a new tab.\\n### Fixes\\n- Live Preview reloads faster.\\n- See the [full release notes](https://phcode.dev).';
+            // a stand-in for the installer: nothing is installed from here
+            await page().executeJavaScript(`window.updaterTest.setPlatformInstall(() => new Promise(r => setTimeout(r, 4000)));
+                window.updaterTest.setInstallPending(${updaterStatus === 'ready'});
+                window.updaterTest.setState({ status: '${updaterStatus}', version: '99.0.0', percent: 40, totalMB: 118,
+                notes: '${notes}' }); window.electronAPI.updaterShow(); 1`);
+            await sleep(2500);
+            fs.writeFileSync(path.join(DATA_DIR, 'updater-page.png'), (await page().capturePage()).toPNG());
         }
     });
 }
