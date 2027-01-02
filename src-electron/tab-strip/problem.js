@@ -13,6 +13,8 @@
 
     window.tabProblem.onState(function (state) {
         const crashed = state.kind === "crashed";
+        // the language of Phoenix, which the text of the card is in
+        document.documentElement.lang = state.lang || "en";
         document.body.className = crashed ? "crashed" : "hung";
         document.querySelector(".icon").innerHTML = crashed ? CRASHED_ICON : HUNG_ICON;
         document.getElementById("title").textContent = state.title;

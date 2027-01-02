@@ -964,7 +964,7 @@ function showProblemCard(host) {
         // it shows the card once its page is there
         return;
     }
-    view.webContents.send('tab-problem-state', problemCardState(tab));
+    view.webContents.send('tab-problem-state', { ...problemCardState(tab), lang: shellStrings.getLocale() });
     if (host.problemCardOf !== tab) {
         host.problemCardOf = tab;
         // above the tabs, also above those that were added after it
