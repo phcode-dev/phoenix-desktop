@@ -80,6 +80,8 @@ const STRIP_PAGE_STRINGS = ['ALL_TABS', 'NEW_TAB', 'WINDOW_MINIMIZE', 'WINDOW_MA
 
 /** @type {Set<Host>} */
 const hosts = new Set();
+/** @type {Map<number, Host>} webContents id of the view with the card of a tab that hangs or crashed -> its window */
+const problemViewHosts = new Map();
 /** @type {Map<number, Tab>} webContents id of a tab view -> tab */
 const tabsByWebContentsId = new Map();
 /** Tabs that left the strip and still finish their close, see hideClosingTab. */
@@ -153,6 +155,13 @@ class Tab {
         this.hasCloseHandler = false;
         // when its page last crashed, 0 if never
         this.lastCrashAt = 0;
+        // 'hung': its page does not respond. 'crashed': its page crashed and was not loaded again. See
+        // "A tab that hangs or crashed".
+        this.problem = '';
+        // the user chose to wait for the page that hangs: the card is not shown again for this hang
+        this.problemCardHidden = false;
+        // true while the page that hangs is ended so that the project can be loaded again
+        this.reloadsAfterKill = false;
         // true while a close request checks if the page is stuck, or asks the user about it
         // reported by Phoenix with 'set-tab-info'
         this.hasUnsavedChanges = false;
@@ -300,6 +309,9 @@ function layout(host) {
     for (const tab of host.tabs) {
         tab.view.setBounds(bounds);
     }
+    if (host.problemView) {
+        host.problemView.setBounds(bounds);
+    }
     // the updater page, while this window shows it, covers the tabs
     appUpdater().setBounds(host, bounds);
 }
@@ -375,13 +387,17 @@ function aiStatusText(tab) {
 }
 
 function tabTooltip(tab) {
-    return [aiStatusText(tab), tab.hasUnsavedChanges ? STRINGS.TAB_UNSAVED_CHANGES : '', tab.projectPath || tab.title]
+    return [problemText(tab) || aiStatusText(tab), tab.hasUnsavedChanges ? STRINGS.TAB_UNSAVED_CHANGES : '', tab.projectPath || tab.title]
         .filter(Boolean).join('\n');
 }
 
 function sendState(host) {
     // whatever the strip shows anew may have changed the session too
     sessionChanged();
+    if (host.problemView || tabWithProblemCard(host)) {
+        // the card over a tab that hangs or crashed follows what the strip shows
+        showProblemCard(host);
+    }
     if (host.win.isDestroyed() || !host.stripReady) {
         return;
     }
@@ -395,7 +411,10 @@ function sendState(host) {
             // unsaved changes: the strip draws a dot in place of the close button
             dirty: tab.hasUnsavedChanges,
             // 'working', 'attention' or 'done': the strip draws it in the place of the folder icon
-            ai: shownAiStatus(tab)
+            ai: tab.problem ? '' : shownAiStatus(tab),
+            // 'hung' or 'crashed': drawn in the place of the folder icon too, and before the state of the AI,
+            // which is stuck or gone with the page
+            problem: tab.problem
         })),
         strings: Object.fromEntries(STRIP_PAGE_STRINGS.map(key => [key, STRINGS[key]])),
         // the updater chip at the right end of the strip, see app-updater.js
@@ -589,6 +608,9 @@ function createHost(bounds) {
             const updaterView = appUpdater().isShownIn(host) && appUpdater().getView();
             if (updaterView && !updaterView.webContents.isDestroyed()) {
                 updaterView.webContents.focus();
+            } else if (host.problemCardOf && !host.problemView.webContents.isDestroyed()) {
+                // the card over a tab that hangs or crashed takes the keys
+                host.problemView.webContents.focus();
             } else if (host.active && !host.active.destroyed && !host.active.webContents.isDestroyed()) {
                 host.active.webContents.focus();
             }
@@ -642,6 +664,10 @@ function createHost(bounds) {
     win.on('closed', () => {
         clearTimeout(host._keyboardToPageTimer);
         appUpdater().detachFrom(host);
+        if (host.problemView && !host.problemView.webContents.isDestroyed()) {
+            // a window does this for its page, a view does not
+            host.problemView.webContents.close();
+        }
         hosts.delete(host);
         sessionChanged();
         if (lastFocusedHost === host) {
@@ -723,10 +749,18 @@ function addTab(host, options = {}) {
     // A view that is gone without us closing it (not expected) must not stay in the strip.
     view.webContents.once('destroyed', () => destroyTab(tab));
     view.webContents.on('render-process-gone', (event, details) => onTabRendererGone(tab, details));
+    view.webContents.on('unresponsive', () => setTabProblem(tab, 'hung'));
+    view.webContents.on('responsive', () => {
+        if (tab.problem === 'hung') {
+            setTabProblem(tab, '');
+        }
+    });
     // a page that is loaded again listens again only once its Phoenix has started
     view.webContents.on('did-start-navigation', (details) => {
         if (details.isMainFrame && !details.isSameDocument) {
             tab.takesOpenRequests = false;
+            // a new page takes the place of the one that hung or crashed
+            setTabProblem(tab, '');
         }
     });
 
@@ -820,13 +854,21 @@ function onTabRendererGone(tab, details) {
     // requests that were held stay held: they go to the page that is loaded next
     tab.takesOpenRequests = false;
     const now = Date.now();
-    const crashedAgain = tab.lastCrashAt && (now - tab.lastCrashAt) < TAB_CRASH_RELOAD_MIN_GAP_MS;
-    tab.lastCrashAt = now;
-    if (tab.host) {
-        sendState(tab.host);
+    // a page that hung and was ended so that its project loads again did not crash
+    const endedToReload = tab.reloadsAfterKill;
+    tab.reloadsAfterKill = false;
+    const crashedAgain = !endedToReload && tab.lastCrashAt && (now - tab.lastCrashAt) < TAB_CRASH_RELOAD_MIN_GAP_MS;
+    if (!endedToReload) {
+        tab.lastCrashAt = now;
     }
     if (crashedAgain) {
+        // it is left as it is, and says so: the user can load it again, or close it
+        setTabProblem(tab, 'crashed');
         return;
+    }
+    setTabProblem(tab, '');
+    if (tab.host) {
+        sendState(tab.host);
     }
     // not from inside this event: a reload here takes the whole app down
     setTimeout(() => {
@@ -834,6 +876,164 @@ function onTabRendererGone(tab, details) {
             tab.webContents.reload();
         }
     }, TAB_CRASH_RELOAD_DELAY_MS);
+}
+
+// ---- A tab that hangs or crashed ----
+//
+// A page that does not respond, and one that crashed and was not loaded again, cannot tell the user anything.
+// The shell does: a mark on the tab in the place of its folder icon, and a card over the tab while it is the
+// one shown, in a view of its own (tab-strip/problem.html) that each window makes when it first needs one.
+// "Not responding" is what Chromium tells: a page that does not take input for a while. It ends by itself
+// when the page responds again.
+
+const PROBLEM_KINDS = ['', 'hung', 'crashed'];
+
+function problemText(tab) {
+    if (tab.problem === 'hung') {
+        return STRINGS.TAB_NOT_RESPONDING;
+    }
+    return tab.problem === 'crashed' ? STRINGS.TAB_CRASHED : '';
+}
+
+/**
+ * @param {Tab} tab
+ * @param {string} problem one of PROBLEM_KINDS
+ */
+function setTabProblem(tab, problem) {
+    if (tab.destroyed || tab.closingHidden || !PROBLEM_KINDS.includes(problem) || tab.problem === problem) {
+        return;
+    }
+    tab.problem = problem;
+    tab.problemCardHidden = false;
+    if (tab.host) {
+        sendState(tab.host);
+    }
+}
+
+function problemCardState(tab) {
+    if (tab.problem === 'crashed') {
+        return {
+            kind: 'crashed',
+            title: STRINGS.TAB_CRASHED_TITLE.replace('{0}', tab.title),
+            message: STRINGS.TAB_CRASHED_MESSAGE,
+            buttons: [{ action: 'close', text: STRINGS.CLOSE_TAB },
+                { action: 'reload', text: STRINGS.TAB_RELOAD_PROJECT, primary: true }]
+        };
+    }
+    return {
+        kind: 'hung',
+        title: STRINGS.TAB_NOT_RESPONDING_TITLE.replace('{0}', tab.title),
+        message: STRINGS.TAB_HUNG_MESSAGE,
+        buttons: [{ action: 'wait', text: STRINGS.WAIT },
+            { action: 'reload', text: STRINGS.TAB_RELOAD_PROJECT, primary: true }]
+    };
+}
+
+/** The tab of the window whose card is to be on screen, null if none. */
+function tabWithProblemCard(host) {
+    const tab = host.active;
+    const shown = tab && !tab.destroyed && tab.problem && !tab.problemCardHidden && !appUpdater().isShownIn(host);
+    return shown ? tab : null;
+}
+
+/**
+ * Shows the card over the tab that is shown in the window if that tab hangs or crashed, and takes it away
+ * if not. sendState() calls it, so it follows whatever the strip shows.
+ */
+function showProblemCard(host) {
+    if (host.win.isDestroyed()) {
+        return;
+    }
+    const tab = tabWithProblemCard(host);
+    const view = host.problemView;
+    if (!tab) {
+        if (view && host.problemCardOf) {
+            host.problemCardOf = null;
+            view.setVisible(false);
+            if (host.active && !host.active.destroyed && host.win.isFocused() && !appUpdater().isShownIn(host)) {
+                host.active.webContents.focus();
+            }
+        }
+        return;
+    }
+    if (!view) {
+        createProblemView(host);
+        return;
+    }
+    if (!host.problemViewReady) {
+        // it shows the card once its page is there
+        return;
+    }
+    view.webContents.send('tab-problem-state', problemCardState(tab));
+    if (host.problemCardOf !== tab) {
+        host.problemCardOf = tab;
+        // above the tabs, also above those that were added after it
+        host.win.contentView.addChildView(view);
+        layout(host);
+        view.setVisible(true);
+        if (host.win.isFocused()) {
+            view.webContents.focus();
+        }
+    }
+}
+
+function createProblemView(host) {
+    const view = new WebContentsView({
+        webPreferences: {
+            preload: path.join(__dirname, 'tab-strip', 'problem-preload.js'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true
+        }
+    });
+    // see-through: a page that hangs stays visible, dimmed, around the card
+    view.setBackgroundColor('#00000000');
+    view.setVisible(false);
+    host.problemView = view;
+    host.problemViewReady = false;
+    host.problemCardOf = null;
+    problemViewHosts.set(view.webContents.id, host);
+    view.webContents.once('destroyed', () => problemViewHosts.delete(view.webContents.id));
+    view.webContents.once('did-finish-load', () => {
+        host.problemViewReady = true;
+        showProblemCard(host);
+    });
+    view.webContents.loadFile(path.join(__dirname, 'tab-strip', 'problem.html'));
+}
+
+/**
+ * Loads the project of a tab again in the tab, as the user asked on its card. A page that hangs is ended
+ * first: it would not leave by itself. Unsaved changes of the tab are lost.
+ */
+function reloadTabWithProblem(tab) {
+    if (tab.destroyed || tab.webContents.isDestroyed()) {
+        return;
+    }
+    if (tab.problem === 'hung' && !tab.webContents.isCrashed()) {
+        // onTabRendererGone loads the project again
+        tab.reloadsAfterKill = true;
+        tab.webContents.forcefullyCrashRenderer();
+        return;
+    }
+    tab.lastCrashAt = 0;
+    tab.webContents.reload();
+}
+
+/** What the user picked on the card over a tab. action: 'wait', 'reload' or 'close'. */
+function onProblemCardAction(host, action) {
+    const tab = host.problemCardOf;
+    if (!tab || tab.destroyed || !tab.problem) {
+        return;
+    }
+    if (action === 'wait' && tab.problem === 'hung') {
+        // the mark stays on the tab for as long as its page hangs
+        tab.problemCardHidden = true;
+        showProblemCard(host);
+    } else if (action === 'reload') {
+        reloadTabWithProblem(tab);
+    } else if (action === 'close' && tab.problem === 'crashed') {
+        requestCloseTab(tab);
+    }
 }
 
 /**
@@ -1641,6 +1841,13 @@ function registerStripIpcHandlers() {
         }
     }
 
+    ipcMain.on('tab-problem-action', (event, action) => {
+        const host = problemViewHosts.get(event.sender.id);
+        if (!host) {
+            throw new Error('Blocked tab problem IPC from a page that is not the card of a tab');
+        }
+        onProblemCardAction(host, action);
+    });
     ipcMain.on('tab-strip-activate', (event, id) => {
         const host = stripHost(event);
         const tab = stripTab(host, id);
@@ -1961,6 +2168,8 @@ module.exports = {
     canOpenOneMoreTab,
     sendState,
     setAiStatus,
+    setTabProblem,
+    reloadTabWithProblem,
     setStrings,
     setWindowTitleFromActiveTab,
     getLastFocusedHost: () => lastFocusedHost

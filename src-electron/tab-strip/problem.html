@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- Laid over a project tab whose page does not respond or crashed, which cannot draw anything itself.
+     See ../project-tabs.js. The page is see-through around its card. -->
+<html>
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'">
+    <title>Project tab</title>
+    <link rel="stylesheet" href="problem.css">
+</head>
+<body>
+    <div class="card" role="alertdialog" aria-labelledby="title" aria-describedby="message" hidden>
+        <h1><span class="icon"></span><span id="title"></span></h1>
+        <p id="message"></p>
+        <div class="buttons"></div>
+    </div>
+    <script src="problem.js"></script>
+</body>
+</html>

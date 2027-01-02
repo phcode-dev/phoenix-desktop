@@ -16,6 +16,19 @@
     const QUESTION_BUBBLE_ICON = BUBBLE_ICON.replace('</svg>',
         '<path class="ptab-bubble-mark" d="M6 5.5a2 2 0 1 1 3.1 1.67c-.7.46-1.1.8-1.1 1.6" fill="none" ' +
         'stroke-width="1.45" stroke-linecap="round"/><circle class="ptab-bubble-dot" cx="8" cy="10.4" r=".85"/></svg>');
+    // A tab whose page does not respond (an hourglass) or crashed (a warning triangle), see
+    // "A tab that hangs or crashed" in ../project-tabs.js.
+    const PROBLEM_ICONS = {
+        hung: '<svg class="ptab-icon ptab-problem" viewBox="0 0 16 16" width="15" height="15" fill="none" ' +
+            'stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
+            '<path d="M4 1.8h8M4 14.2h8M4.8 1.8c0 3.4 3.2 4 3.2 6.2s-3.2 2.8-3.2 6.2M11.2 1.8c0 3.4-3.2 4-3.2 ' +
+            '6.2s3.2 2.8 3.2 6.2"/></svg>',
+        crashed: '<svg class="ptab-icon ptab-problem" viewBox="0 0 16 16" width="15" height="15" ' +
+            'fill="currentColor"><path d="M8 1.3c.5 0 .95.27 1.2.7l5.9 10.3c.5.9-.13 2-1.2 2H2.1c-1.07 ' +
+            '0-1.7-1.1-1.2-2L6.8 2c.25-.43.7-.7 1.2-.7z"/><path class="ptab-bubble-mark" d="M8 5.6v3.8" ' +
+            'stroke-width="1.5" stroke-linecap="round"/><circle class="ptab-bubble-dot" cx="8" cy="11.8" r=".9"/>' +
+            '</svg>'
+    };
     const AI_ICONS = {
         working: '<span class="ptab-icon ptab-working"></span>',
         attention: QUESTION_BUBBLE_ICON,
@@ -72,11 +85,13 @@
         state.tabs.forEach(function (tab) {
             const el = document.createElement("div");
             const aiIcon = Object.prototype.hasOwnProperty.call(AI_ICONS, tab.ai) ? AI_ICONS[tab.ai] : null;
+            const problemIcon = Object.prototype.hasOwnProperty.call(PROBLEM_ICONS, tab.problem)
+                ? PROBLEM_ICONS[tab.problem] : null;
             el.className = "ptab" + (tab.active ? " ptab--active" : "") + (tab.dirty ? " ptab--dirty" : "") +
-                (aiIcon ? " ptab--ai-" + tab.ai : "");
+                (problemIcon ? " ptab--" + tab.problem : (aiIcon ? " ptab--ai-" + tab.ai : ""));
             el.dataset.id = tab.id;
             el.title = tab.tooltip || tab.title;
-            el.innerHTML = (aiIcon || FOLDER_ICON) + '<span class="ptab-label"></span>' +
+            el.innerHTML = (problemIcon || aiIcon || FOLDER_ICON) + '<span class="ptab-label"></span>' +
                 '<button class="ptab-close" tabindex="-1">&times;</button>';
             el.querySelector(".ptab-label").textContent = tab.title;
             list.appendChild(el);

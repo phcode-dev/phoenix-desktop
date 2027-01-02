@@ -237,6 +237,12 @@ html, body {
 .ptab-bubble-mark { stroke: #1b1b1b; }
 .ptab-bubble-dot { fill: #1b1b1b; }
 
+/* A tab whose page does not respond, or crashed and was not loaded again. */
+.ptab--hung .ptab-label { color: #7d858a; font-style: italic; }
+.ptab--hung .ptab-problem { color: #9aa2a7; }
+.ptab--crashed .ptab-problem { color: #e5645a; }
+.ptab--active .ptab-problem { opacity: 1; }
+
 /* The app updater at the right end of the strip. A chip while its page has something to tell: the text and a
    dot in the colour of the state, and the progress of a download as a line at its lower edge. */
 .upd {
