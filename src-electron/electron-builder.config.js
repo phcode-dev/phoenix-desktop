@@ -78,8 +78,8 @@ function adHocSignUnsignedMacApp(context) {
     execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], { stdio: 'inherit' });
 }
 
-// The languages of the Windows installer: those of the Tauri installer (tauri.conf.json,
-// bundle.windows.nsis.languages) that electron-builder can build. Left out, because
+// The languages of the Windows installer: those of the Tauri installer that electron-builder can
+// build. Left out, because
 // electron-builder has no usable id for them: Asturian, Bosnian, Esperanto, Farsi, Kurdish,
 // Luxembourgish, Norwegian Nynorsk, Scots Gaelic, Serbian (Latin), Slovenian, Uzbek. Hindi is left
 // out because its language file in the NSIS that electron-builder uses (3.0.4.1) does not compile.
@@ -174,7 +174,7 @@ module.exports = {
         { from: 'src-node', to: 'src-node' },
         { from: 'bin', to: 'bin' },
         { from: 'phoenix-dist', to: 'phoenix-dist' },
-        { from: '../src-tauri/icons/icon.png', to: 'icon.png' }
+        { from: 'installer/icons/icon.png', to: 'icon.png' }
     ],
 
     extraMetadata,
@@ -184,7 +184,7 @@ module.exports = {
     linux: {
         target: ['AppImage'],
         category: 'Development',
-        icon: '../src-tauri/icons'
+        icon: 'installer/icons'
     },
 
     win: {
@@ -193,7 +193,7 @@ module.exports = {
         // The name of the portable zip. The installer has its own name, see nsis below.
         // Phoenix.Code_5.6.0_x64_windows_portable.zip, Phoenix.Code_5.6.0_arm64_windows_portable.zip
         artifactName: `${dottedName}_\${version}_\${arch}_windows_portable.\${ext}`,
-        icon: '../src-tauri/icons/icon.ico',
+        icon: 'installer/icons/icon.ico',
         // The test runner is left without icon and version info, it does not need them.
         signAndEditExecutable: !isTestRunner,
         // Signed release build: electron-builder gives every file to sign to this function.
@@ -209,8 +209,8 @@ module.exports = {
         perMachine: false,
         allowElevation: true,
         allowToChangeInstallationDirectory: false,
-        // The page with the licence agreement, as in the Tauri installer. The text is a copy of
-        // src-tauri/license/phoenix-eula. See src-tauri/license/readme.md before changing it.
+        // The page with the licence agreement, as in the Tauri installer. See
+        // installer/license-readme.md before changing the text.
         license: 'installer/license.txt',
         // The installer asks for its language at start (not in a silent install).
         displayLanguageSelector: true,
@@ -225,7 +225,7 @@ module.exports = {
 
     mac: {
         target: ['dmg'],
-        icon: '../src-tauri/icons-mac/icon.icns',
+        icon: 'installer/icons-mac/icon.icns',
         category: 'public.app-category.developer-tools',
         hardenedRuntime: true,
         entitlements: '../entitlements.plist',

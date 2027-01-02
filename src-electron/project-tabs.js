@@ -440,7 +440,7 @@ function hostWindowOptions(bounds) {
         },
         icon: app.isPackaged
             ? path.join(process.resourcesPath, 'icon.png')
-            : path.join(__dirname, '..', 'src-tauri', 'icons', 'icon.png')
+            : path.join(__dirname, 'installer', 'icons', 'icon.png')
     };
     const mode = captionMode();
     if (mode === 'drawn') {

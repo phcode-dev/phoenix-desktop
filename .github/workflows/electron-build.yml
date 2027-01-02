@@ -121,18 +121,18 @@ jobs:
           minisign -v
 
           # Decode base64-encoded private key
-          echo "$TAURI_PRIVATE_KEY" | base64 -d > /tmp/tauri_private.key
+          echo "$TAURI_PRIVATE_KEY" | base64 -d > /tmp/minisign_private.key
 
           # Debug: show key file info (not contents)
-          echo "Key file size: $(wc -c < /tmp/tauri_private.key) bytes"
-          echo "Key file lines: $(wc -l < /tmp/tauri_private.key)"
+          echo "Key file size: $(wc -c < /tmp/minisign_private.key) bytes"
+          echo "Key file lines: $(wc -l < /tmp/minisign_private.key)"
 
           # Sign the AppImage
           APPIMAGE_PATH="./src-electron/dist/${{ env.OUTPUT_FILENAME }}"
-          echo "$TAURI_KEY_PASSWORD" | minisign -S -s /tmp/tauri_private.key -m "$APPIMAGE_PATH" -t "$(date +%s)	file:${{ env.OUTPUT_FILENAME }}"
+          echo "$TAURI_KEY_PASSWORD" | minisign -S -s /tmp/minisign_private.key -m "$APPIMAGE_PATH" -t "$(date +%s)	file:${{ env.OUTPUT_FILENAME }}"
 
           # Clean up private key
-          rm /tmp/tauri_private.key
+          rm /tmp/minisign_private.key
 
           # Show signature file
           echo "Signature file contents:"
@@ -233,8 +233,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-  # tauri-action used to upload a latest.json that updateNotification.js turns into the update
-  # notification. Electron releases write their own, in the same shape. `isElectron` sends it to
+  # updateNotification.js turns the latest.json of a release into the update notification. This
+  # job writes it, in the shape that tauri-action used on the Tauri line. `isElectron` sends it to
   # docs/electron/ in place of docs/tauri/. `platforms` is empty here: updateNotification.js
   # fills it from the assets of the release when the release is published (the AppImage, and the
   # Windows and macOS installers).

@@ -1,5 +1,6 @@
 import {fileURLToPath} from "url";
 import {dirname} from "path";
+import fs from "fs";
 
 import {removeDir, listFilesAndFolders, getPlatformDetails} from "./utils.js";
 
@@ -10,22 +11,23 @@ async function cleanNodeBinary() {
     const platform = getPlatformDetails().platform;
     console.log('cleaning current node used by phcode from workspace');
 
-    const tauriBuildScriptsFolderNode = (platform === "win") ? `${__dirname}\\..\\src-build`
+    const buildScriptsFolder = (platform === "win") ? `${__dirname}\\..\\src-build`
         : `${__dirname}/../src-build`;
-    const listOfNodeFolders = await listFilesAndFolders(tauriBuildScriptsFolderNode, "node-");
+    const listOfNodeFolders = await listFilesAndFolders(buildScriptsFolder, "node-");
     console.log("remove all node*", listOfNodeFolders);
     for (let files of listOfNodeFolders) {
         await removeDir(files);
     }
-    const tauriDestFolderNode = (platform === "win") ? `${__dirname}\\..\\src-tauri`
-        : `${__dirname}/../src-tauri`;
-
-    const listOfNodeFoldersToDelete = await listFilesAndFolders(tauriDestFolderNode,"phnode-");
-    console.log("removing all src-tauri/phnode-*", listOfNodeFoldersToDelete);
-    for (let files of listOfNodeFoldersToDelete) {
+    const electronBinFolder = (platform === "win") ? `${__dirname}\\..\\src-electron\\bin`
+        : `${__dirname}/../src-electron/bin`;
+    if (!fs.existsSync(electronBinFolder)) {
+        return;
+    }
+    const listOfNodeBinsToDelete = await listFilesAndFolders(electronBinFolder, "phnode");
+    console.log("removing all src-electron/bin/phnode*", listOfNodeBinsToDelete);
+    for (let files of listOfNodeBinsToDelete) {
         await removeDir(files);
     }
-
 }
 
 await cleanNodeBinary();

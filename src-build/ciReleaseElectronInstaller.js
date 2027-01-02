@@ -12,7 +12,7 @@
  * certificate and has Apple notarize the app. This script then has Apple notarize the DMG and
  * staples the ticket to it. Needs APPLE_CERTIFICATE (the .p12 file in base64),
  * APPLE_CERTIFICATE_PASSWORD, APPLE_ID, APPLE_PASSWORD (an app specific password) and
- * APPLE_TEAM_ID. These are the secrets that the Tauri release builds used.
+ * APPLE_TEAM_ID. The Tauri release builds use the same secrets.
  *
  * The build fails if a signature is missing or not valid. Nothing here prints a secret or the
  * Apple team id.

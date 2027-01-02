@@ -14,10 +14,7 @@ if (!srcNodeSource) {
     process.exit(1);
 }
 
-const targets = [
-    join(__dirname, '..', 'src-tauri', 'src-node'),
-    join(__dirname, '..', 'src-electron', 'src-node')
-];
+const target = join(__dirname, '..', 'src-electron', 'src-node');
 
 function setupTarget(srcPath, destPath) {
     console.log(`\nSetting up ${destPath}...`);
@@ -48,11 +45,7 @@ function setupTarget(srcPath, destPath) {
 function main() {
     const absoluteSrc = join(process.cwd(), srcNodeSource);
 
-    for (const target of targets) {
-        setupTarget(absoluteSrc, target);
-    }
-
-    console.log('\nAll targets setup successfully!');
+    setupTarget(absoluteSrc, target);
 }
 
 main();
