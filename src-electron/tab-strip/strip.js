@@ -216,21 +216,77 @@
     }
     window.addEventListener("resize", reportSize);
 
-    // Files and folders dragged from the OS onto the strip: the shell opens a folder in a new tab and a file in
-    // the active tab.
+    // Files and folders dragged from the OS onto the strip. The shell opens a folder in a new tab, and a file in
+    // the tab it is dropped on (the active tab if it is dropped beside the tabs). A tab that the drag stays
+    // over for a moment becomes the active one, so that the drop can go on to what the tab shows.
+    const DRAG_OVER_TAB_ACTIVATES_AFTER_MS = 500;
+    let dragOverTab = null, dragOverTimer = 0;
     function hasFiles(event) {
         return !!event.dataTransfer && Array.prototype.indexOf.call(event.dataTransfer.types, "Files") !== -1;
+    }
+    // The free area of the strip moves the window, and such an area gets no drag or drop events. So while a
+    // drag of files is seen anywhere in the window (here over a tab or a button, or in the page of a tab, which
+    // the shell tells) the strip stops being one. It is one again a moment after the last sign of the drag.
+    const FILE_DRAG_SEEN_FOR_MS = 3000;
+    let fileDragTimer = 0;
+    function fileDragEnded() {
+        clearTimeout(fileDragTimer);
+        document.querySelector(".ptabs").classList.remove("ptabs--file-drag");
+    }
+    function fileDragSeen() {
+        document.querySelector(".ptabs").classList.add("ptabs--file-drag");
+        clearTimeout(fileDragTimer);
+        fileDragTimer = setTimeout(fileDragEnded, FILE_DRAG_SEEN_FOR_MS);
+    }
+    window.tabStrip.onFileDrag(fileDragSeen);
+    document.addEventListener("dragenter", function (event) {
+        if (hasFiles(event)) {
+            fileDragSeen();
+        }
+    });
+    function dragIsOver(tab) {
+        // by id: the tab elements are made again when the state of the strip changes
+        const id = tab ? tab.dataset.id : null;
+        if (id === dragOverTab) {
+            return;
+        }
+        clearTimeout(dragOverTimer);
+        dragOverTab = id;
+        if (id) {
+            dragOverTimer = setTimeout(function () {
+                window.tabStrip.activate(id);
+            }, DRAG_OVER_TAB_ACTIVATES_AFTER_MS);
+        }
     }
     document.addEventListener("dragover", function (event) {
         if (hasFiles(event)) {
             event.preventDefault();
             event.dataTransfer.dropEffect = "copy";
+            fileDragSeen();
+            dragIsOver(event.target.closest(".ptab"));
+        }
+    });
+    document.addEventListener("dragleave", function (event) {
+        if (!event.relatedTarget) {
+            dragIsOver(null);
         }
     });
     document.addEventListener("drop", function (event) {
         if (hasFiles(event)) {
             event.preventDefault();
-            window.tabStrip.dropFiles(event.dataTransfer.files);
+            dragIsOver(null);
+            fileDragEnded();
+            const tab = event.target.closest(".ptab");
+            const paths = [];
+            for (let i = 0; i < event.dataTransfer.files.length; i++) {
+                const filePath = window.tabStrip.pathOfFile(event.dataTransfer.files[i]);
+                if (filePath) {
+                    paths.push(filePath);
+                }
+            }
+            if (paths.length) {
+                window.tabStrip.dropPaths(paths, tab ? tab.dataset.id : null);
+            }
         }
     });
     reportSize();

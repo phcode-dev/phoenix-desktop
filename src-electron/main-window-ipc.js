@@ -420,6 +420,15 @@ function registerWindowIpcHandlers() {
         return openUrlInWindowsBrowser(url, browser, (urlToOpen) => shell.openExternal(urlToOpen));
     });
 
+    // files are dragged over the page of a project tab: its tab strip is told, so that it takes a drop too
+    ipcMain.on('os-file-drag', (event) => {
+        assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (tab && tab.host && !tab.host.win.isDestroyed() && tab.host.stripReady) {
+            tab.host.win.webContents.send('tab-strip-file-drag');
+        }
+    });
+
     // Phoenix listens for requests to open files (a second start of the app, "Open With")
     ipcMain.on('single-instance-listening', (event) => {
         assertTrusted(event);

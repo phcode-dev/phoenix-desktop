@@ -13,13 +13,13 @@ contextBridge.exposeInMainWorld('tabStrip', {
     add: () => ipcRenderer.send('tab-strip-add'),
     // the updater chip. action: 'open' shows the updater page in this window, 'close' hides it
     updater: (action) => ipcRenderer.send('tab-strip-updater', action),
-    // files and folders dropped on the strip, as File objects of the drop event
-    dropFiles: (files) => {
-        const paths = Array.from(files || []).map(file => webUtils.getPathForFile(file)).filter(Boolean);
-        if (paths.length) {
-            ipcRenderer.send('tab-strip-drop', paths);
-        }
-    },
+    // Files and folders dropped on the strip. pathOfFile takes one File of the drop event at a time: a FileList
+    // does not come across from the page.
+    pathOfFile: (file) => webUtils.getPathForFile(file),
+    // files are dragged over the page of a tab of this window
+    onFileDrag: (callback) => ipcRenderer.on('tab-strip-file-drag', () => callback()),
+    // onTabId: the tab they were dropped on, null if beside the tabs
+    dropPaths: (paths, onTabId) => ipcRenderer.send('tab-strip-drop', paths, onTabId),
     reorder: (ids) => ipcRenderer.send('tab-strip-reorder', ids),
     showContextMenu: (id) => ipcRenderer.send('tab-strip-context-menu', id),
     // position: { x, y } in the page, where the menu opens
