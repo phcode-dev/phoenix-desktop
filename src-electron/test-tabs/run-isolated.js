@@ -574,10 +574,108 @@ async function runScenario() {
         await waitFor(() => !tab.hasCloseHandler);
         const notLoadedAgain = await staysAway(() => tab.hasCloseHandler, 4000);
         result.secondCrash = { notLoadedAgain, crashed: tab.webContents.isCrashed(), phnode: phnodeCount(), tabs: projectTabs.allTabs().length };
+        // it says so: a mark on the tab, and a card over it while it is the tab shown
+        const shownBefore = host.active;
+        projectTabs.activate(host, tab);
+        await awaitsFor(() => host.problemCardOf === tab, 'the card over the crashed tab', 10000);
+        const cardJs = code => host.problemView.webContents.executeJavaScript(code);
+        await awaitsFor(async () => await cardJs('!document.querySelector(".card").hidden'), 'the card to be drawn', 5000);
+        result.crashedCard = {
+            problem: tab.problem,
+            strip: await stripJs(host, `(() => { const el = document.querySelector('.ptab[data-id="${tab.label}"]');
+                return { cls: el.className, icon: !!el.querySelector('.ptab-problem'), tooltip: el.title.split('\\n')[0] }; })()`),
+            card: await cardJs(`({ cls: document.body.className, title: document.getElementById('title').textContent,
+                buttons: Array.from(document.querySelectorAll('button')).map(b => b.dataset.action) })`),
+            visible: host.problemView.getVisible()
+        };
+        const crashedCard = result.crashedCard;
+        if (crashedCard.problem !== 'crashed' || !crashedCard.strip.icon || !crashedCard.strip.cls.includes('ptab--crashed') ||
+            crashedCard.strip.tooltip !== require('../shell-strings').STRINGS.TAB_CRASHED || crashedCard.card.cls !== 'crashed' || !crashedCard.visible ||
+            crashedCard.card.buttons.join() !== 'close,reload') {
+            throw new Error('the crashed tab does not say so: ' + JSON.stringify(crashedCard));
+        }
+        // another tab in front: no card. Back on it: the card again.
+        projectTabs.activate(host, shownBefore);
+        result.cardGoneOnOtherTab = !host.problemCardOf && !host.problemView.getVisible();
+        projectTabs.activate(host, tab);
+        if (!result.cardGoneOnOtherTab || host.problemCardOf !== tab) { throw new Error('the card does not follow the shown tab'); }
+        // "Reload Project" on the card loads the project again, and the mark and the card go
+        await cardJs('document.querySelector("button[data-action=reload]").click()');
+        await awaitsFor(() => tab.hasCloseHandler && !tab.problem, 'the crashed tab to load again from its card', 90000);
+        await waitReady(tab);
+        result.reloadedFromCard = { problem: tab.problem, card: !!host.problemCardOf, crashed: tab.webContents.isCrashed(),
+            project: await js(tab, 'brackets.getModule("project/ProjectManager").getProjectRoot().name') };
+        if (result.reloadedFromCard.card || result.reloadedFromCard.project !== result.after.project) {
+            throw new Error('the reload from the card did not bring the project back: ' + JSON.stringify(result.reloadedFromCard));
+        }
+        projectTabs.activate(host, shownBefore);
         projectTabs.requestCloseTab(tab);
         await waitFor(() => tab.destroyed);
         extra.pop();
         result.closed = { phnode: phnodeCount(), tabs: projectTabs.allTabs().length };
+        return result;
+    });
+
+    await step('a tab whose page does not respond: mark and card, Wait, it ends by itself; Reload Project', async () => {
+        await ensureExtraTabs(1);
+        const tab = extra[extra.length - 1];
+        const shownBefore = host.active;
+        projectTabs.activate(host, tab);
+        await waitReady(tab);
+        const project = await js(tab, 'brackets.getModule("project/ProjectManager").getProjectRoot().name');
+        const cardJs = code => host.problemView.webContents.executeJavaScript(code);
+        const stripClass = () => stripJs(host, `document.querySelector('.ptab[data-id="${tab.label}"]').className`);
+        const result = {};
+        // The page is busy for a while. Chromium tells that a page does not respond when it does not take
+        // input, so a key is sent to it.
+        const hangStart = Date.now();
+        tab.webContents.executeJavaScript('setTimeout(() => { const end = Date.now() + 40000; while (Date.now() < end) {} }, 0); 1');
+        await awaitsFor(async () => {
+            if (!tab.problem) {
+                tab.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Shift' });
+                tab.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Shift' });
+            }
+            return tab.problem === 'hung' && host.problemCardOf === tab;
+        }, 'the page that hangs to be told as not responding', 38000, 500);
+        await awaitsFor(async () => await cardJs('!document.querySelector(".card").hidden'), 'the card to be drawn', 5000);
+        result.hung = { afterMs: Date.now() - hangStart, strip: await stripClass(), visible: host.problemView.getVisible(),
+            card: await cardJs(`({ cls: document.body.className, title: document.getElementById('title').textContent,
+                buttons: Array.from(document.querySelectorAll('button')).map(b => b.dataset.action) })`) };
+        if (!result.hung.strip.includes('ptab--hung') || result.hung.card.cls !== 'hung' || !result.hung.visible ||
+            result.hung.card.buttons.join() !== 'wait,reload') {
+            throw new Error('the tab that hangs does not say so: ' + JSON.stringify(result.hung));
+        }
+        // "Wait": the card goes, the mark stays for as long as the page hangs
+        await cardJs('document.querySelector("button[data-action=wait]").click()');
+        await awaitsFor(() => !host.problemCardOf, 'the card to go on Wait', 5000);
+        result.waited = { problem: tab.problem, strip: await stripClass(), visible: host.problemView.getVisible() };
+        if (result.waited.problem !== 'hung' || result.waited.visible) {
+            throw new Error('Wait did not keep the mark and hide the card: ' + JSON.stringify(result.waited));
+        }
+        // the page responds again: the mark goes by itself
+        await awaitsFor(() => !tab.problem, 'the mark to go when the page responds again', 60000);
+        result.recovered = { afterMs: Date.now() - hangStart, strip: await stripClass(),
+            project: await js(tab, 'brackets.getModule("project/ProjectManager").getProjectRoot().name') };
+        if (result.recovered.strip.includes('ptab--hung') || result.recovered.project !== project) {
+            throw new Error('the tab did not come back as it was: ' + JSON.stringify(result.recovered));
+        }
+        // "Reload Project" on the card of a tab that hangs: its page is ended and the project loads again,
+        // and that does not count as a crash
+        const crashAtBefore = tab.lastCrashAt;
+        projectTabs.setTabProblem(tab, 'hung');
+        await awaitsFor(() => host.problemCardOf === tab, 'the card of the tab told as hanging', 5000);
+        await js(tab, 'window.__beforeReload = true');
+        await cardJs('document.querySelector("button[data-action=reload]").click()');
+        await awaitsFor(() => !tab.hasCloseHandler, 'the page that hangs to be ended', 10000);
+        await awaitsFor(() => tab.hasCloseHandler && !tab.problem, 'the project to load again', 90000);
+        await waitReady(tab);
+        result.reloaded = { problem: tab.problem, card: !!host.problemCardOf, countedAsCrash: tab.lastCrashAt !== crashAtBefore,
+            newPage: !(await js(tab, '!!window.__beforeReload')),
+            project: await js(tab, 'brackets.getModule("project/ProjectManager").getProjectRoot().name') };
+        if (result.reloaded.card || result.reloaded.countedAsCrash || !result.reloaded.newPage || result.reloaded.project !== project) {
+            throw new Error('Reload Project did not load the project again: ' + JSON.stringify(result.reloaded));
+        }
+        projectTabs.activate(host, shownBefore);
         return result;
     });
 

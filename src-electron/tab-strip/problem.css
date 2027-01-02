@@ -1,0 +1,84 @@
+/* The card over a project tab whose page does not respond or crashed. The colours are those of the strip. */
+@font-face {
+    font-family: "SourceSansPro";
+    src: url("fonts/SourceSansPro-Regular.ttf");
+    font-weight: 400;
+}
+@font-face {
+    font-family: "SourceSansPro";
+    src: url("fonts/SourceSansPro-Semibold.ttf");
+    font-weight: 500 700;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+    height: 100%;
+    margin: 0;
+}
+
+body {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "SourceSansPro", Helvetica, Arial, sans-serif;
+    user-select: none;
+    cursor: default;
+    /* a page that hangs shows its last picture: it is dimmed, so that it does not look usable */
+    background: rgba(20, 20, 20, 0.6);
+}
+
+/* nothing is left of a page that crashed */
+body.crashed { background: #1d1f21; }
+
+.card {
+    width: 400px;
+    max-width: calc(100% - 32px);
+    padding: 16px 18px;
+    border: 1px solid #444;
+    border-radius: 8px;
+    background: #2f2f2f;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+}
+
+h1 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 0 6px;
+    color: #fff;
+    font-size: 15px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.icon { display: flex; flex: none; }
+.hung .icon { color: #9aa2a7; }
+.crashed .icon { color: #e5645a; }
+
+p {
+    margin: 0 0 14px;
+    color: #b4bbbf;
+    font-size: 13px;
+    line-height: 1.45;
+}
+
+.buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+button {
+    padding: 5px 14px;
+    border: 1px solid #555;
+    border-radius: 4px;
+    background: #3a3a3a;
+    color: #e0e0e0;
+    font: inherit;
+    font-size: 13px;
+}
+button:hover { background: #454545; }
+button.primary { border-color: #2d6cdf; background: #2d6cdf; color: #fff; }
+button.primary:hover { background: #3a78ea; }
+button:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 1px; }
