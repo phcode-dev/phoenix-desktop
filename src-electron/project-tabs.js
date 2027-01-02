@@ -70,6 +70,11 @@ const closeWaits = { tabStuckMs: TAB_STUCK_WAIT_MS, hiddenCloseMaxMs: HIDDEN_CLO
 
 // User visible text of the shell, in the language of Phoenix. See shell-strings.js.
 const STRINGS = shellStrings.STRINGS;
+// What the AI of a tab is doing right now, as Phoenix reports it with 'set-tab-info'. '' is nothing.
+// 'waiting': it needs an answer of the user.
+const AI_STATUSES = ['', 'working', 'waiting'];
+// How a turn of the AI of a tab ended. Phoenix reports it once; it is kept until the tab is looked at.
+const AI_RESULTS = ['done', 'error'];
 // the texts that the tab strip page shows as tooltips
 const STRIP_PAGE_STRINGS = ['ALL_TABS', 'NEW_TAB', 'WINDOW_MINIMIZE', 'WINDOW_MAXIMIZE', 'WINDOW_CLOSE'];
 
@@ -151,6 +156,9 @@ class Tab {
         // true while a close request checks if the page is stuck, or asks the user about it
         // reported by Phoenix with 'set-tab-info'
         this.hasUnsavedChanges = false;
+        // one of AI_STATUSES, and one of AI_RESULTS or '', see setAiStatus
+        this.aiStatus = '';
+        this.aiResult = '';
         this.destroyed = false;
         // true from when the tab left the strip until its Phoenix has finished its close (see hideClosingTab)
         this.closingHidden = false;
@@ -309,6 +317,62 @@ function refreshAllStrips() {
     hosts.forEach(sendState);
 }
 
+// true for the tab that the user has before them: the one shown in the window that has the focus
+function isInFront(tab) {
+    const host = tab.host;
+    return !!host && host.active === tab && !host.win.isDestroyed() && host.win.isFocused() &&
+        !appUpdater().isShownIn(host);
+}
+
+/**
+ * What the AI of a tab is doing, for the mark on its tab in the strip.
+ * @param {Tab} tab
+ * @param {string} [status] one of AI_STATUSES
+ * @param {string} [result] one of AI_RESULTS: a turn just ended. Kept until the tab is looked at.
+ */
+function setAiStatus(tab, status, result) {
+    if (AI_STATUSES.includes(status)) {
+        tab.aiStatus = status;
+    }
+    if (AI_RESULTS.includes(result) && !isInFront(tab)) {
+        // 'error' is not replaced by a later 'done': it is what the user must see
+        tab.aiResult = tab.aiResult === 'error' ? 'error' : result;
+    }
+}
+
+// What the strip tells of the AI of a tab: 'waiting', 'error', 'done', 'working' or ''. What needs the user
+// comes first, then what is done, then what still works. The tab in front tells only that its AI works: what
+// the AI wants of the user is on screen in the tab itself, and how a turn ended is seen there.
+function aiStateToTell(tab) {
+    if (isInFront(tab)) {
+        return tab.aiStatus === 'working' ? 'working' : '';
+    }
+    if (tab.aiStatus === 'waiting') {
+        return 'waiting';
+    }
+    return tab.aiResult || tab.aiStatus;
+}
+
+// the mark of the tab in the strip
+function shownAiStatus(tab) {
+    const state = aiStateToTell(tab);
+    return (state === 'waiting' || state === 'error') ? 'attention' : state;
+}
+
+const AI_STATUS_STRINGS = { working: 'TAB_AI_WORKING', waiting: 'TAB_AI_WAITING', error: 'TAB_AI_ERROR',
+    done: 'TAB_AI_DONE' };
+
+// the text that tells the AI status of a tab, '' if the strip shows none for it
+function aiStatusText(tab) {
+    const state = aiStateToTell(tab);
+    return state ? STRINGS[AI_STATUS_STRINGS[state]] : '';
+}
+
+function tabTooltip(tab) {
+    return [aiStatusText(tab), tab.hasUnsavedChanges ? STRINGS.TAB_UNSAVED_CHANGES : '', tab.projectPath || tab.title]
+        .filter(Boolean).join('\n');
+}
+
 function sendState(host) {
     // whatever the strip shows anew may have changed the session too
     sessionChanged();
@@ -319,11 +383,13 @@ function sendState(host) {
         tabs: host.tabs.map(tab => ({
             id: tab.label,
             title: tab.title,
-            tooltip: tab.projectPath || tab.title,
+            tooltip: tabTooltip(tab),
             // while the updater page is shown no project tab is the one on screen
             active: tab === host.active && !appUpdater().isShownIn(host),
             // unsaved changes: the strip draws a dot in place of the close button
-            dirty: tab.hasUnsavedChanges
+            dirty: tab.hasUnsavedChanges,
+            // 'working', 'attention' or 'done': the strip draws it in the place of the folder icon
+            ai: shownAiStatus(tab)
         })),
         strings: Object.fromEntries(STRIP_PAGE_STRINGS.map(key => [key, STRINGS[key]])),
         // the updater chip at the right end of the strip, see app-updater.js
@@ -356,6 +422,10 @@ function activate(host, tab, keepUpdaterPage) {
         return;
     }
     host.active = tab;
+    if (isInFront(tab)) {
+        // how the last turn of its AI ended is seen now
+        tab.aiResult = '';
+    }
     if (tab.lazyUrl) {
         // a tab of the last session that is looked at for the first time
         const url = tab.lazyUrl;
@@ -495,6 +565,11 @@ function createHost(bounds) {
     }
     win.on('focus', () => {
         lastFocusedHost = host;
+        if (host.active && (host.active.aiStatus || host.active.aiResult)) {
+            // the user is back at the tab: what its AI had to tell is seen
+            host.active.aiResult = '';
+            sendState(host);
+        }
         // The strip does not keep the keyboard: it goes to the page that is shown. Not at once: on Linux, giving
         // a page the keyboard also asks the system to bring its window to the front, and that request lands
         // later. Two windows that get the focus right after each other (as when a session with two windows
@@ -513,7 +588,13 @@ function createHost(bounds) {
             }
         }, KEYBOARD_TO_PAGE_DELAY_MS);
     });
-    win.on('blur', () => clearTimeout(host._keyboardToPageTimer));
+    win.on('blur', () => {
+        clearTimeout(host._keyboardToPageTimer);
+        if (host.active && host.active.aiStatus) {
+            // the user left: the tab now tells if its AI waits for them
+            sendState(host);
+        }
+    });
     win.on('close', (event) => {
         if (host.heldForInstall) {
             // it shows the install of the update, and goes away with the app when that is done
@@ -710,6 +791,8 @@ function onTabRendererGone(tab, details) {
     // there is no page to ask before a close, and nothing unsaved left in it
     tab.hasCloseHandler = false;
     tab.hasUnsavedChanges = false;
+    tab.aiStatus = '';
+    tab.aiResult = '';
     tab.closeAskedAt = 0;
     // requests that were held stay held: they go to the page that is loaded next
     tab.takesOpenRequests = false;
@@ -1435,7 +1518,8 @@ function showTabContextMenu(host, tab) {
 
 function showAllTabsMenu(host, position) {
     Menu.buildFromTemplate(host.tabs.map(tab => ({
-        label: tab.hasUnsavedChanges ? '\u25cf ' + tab.title : tab.title,
+        label: (tab.hasUnsavedChanges ? '\u25cf ' : '') + tab.title +
+            (aiStatusText(tab) ? ' \u2014 ' + aiStatusText(tab) : ''),
         type: 'checkbox',
         checked: tab === host.active,
         click: () => activate(host, tab)
@@ -1783,6 +1867,7 @@ module.exports = {
     refreshAllStrips,
     canOpenOneMoreTab,
     sendState,
+    setAiStatus,
     setStrings,
     setWindowTitleFromActiveTab,
     getLastFocusedHost: () => lastFocusedHost

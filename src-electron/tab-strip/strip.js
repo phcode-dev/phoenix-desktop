@@ -6,6 +6,21 @@
         '<path d="M2 4.2a1.2 1.2 0 0 1 1.2-1.2h2.4l1.3 1.8h4.9A1.2 1.2 0 0 1 13 6v5.8a1.2 1.2 0 0 1-1.2 1.2H3.2' +
         'A1.2 1.2 0 0 1 2 11.8z"/></svg>';
     const DRAG_START_DISTANCE = 4;
+    // What the AI of a tab is doing, in the place of the folder icon. It works: three dots, quiet, as it asks
+    // nothing of the user. It needs the user ("attention") or is done: a speech bubble, coloured by the state.
+    const BUBBLE_ICON = '<svg class="ptab-icon ptab-bubble" viewBox="0 0 16 16" width="15" height="15" ' +
+        'fill="currentColor"><path d="M3 1.6h10A2.2 2.2 0 0 1 15.2 3.8v6.4a2.2 2.2 0 0 1-2.2 2.2H7.6l-2.9 2.3' +
+        'a.45.45 0 0 1-.73-.35V12.4H3A2.2 2.2 0 0 1 .8 10.2V3.8A2.2 2.2 0 0 1 3 1.6z"/></svg>';
+    // The bubble of an AI that needs the user carries a question mark, so that it differs from the bubble of
+    // one that is done by more than its colour. The mark is drawn to fill the body of the bubble, centred.
+    const QUESTION_BUBBLE_ICON = BUBBLE_ICON.replace('</svg>',
+        '<path class="ptab-bubble-mark" d="M6 5.5a2 2 0 1 1 3.1 1.67c-.7.46-1.1.8-1.1 1.6" fill="none" ' +
+        'stroke-width="1.45" stroke-linecap="round"/><circle class="ptab-bubble-dot" cx="8" cy="10.4" r=".85"/></svg>');
+    const AI_ICONS = {
+        working: '<span class="ptab-icon ptab-working"></span>',
+        attention: QUESTION_BUBBLE_ICON,
+        done: BUBBLE_ICON
+    };
     // element -> key of its tooltip in state.strings, which the shell sends in the language of Phoenix
     const TOOLTIPS = {
         ".ptab-btn--list": "ALL_TABS",
@@ -56,10 +71,12 @@
         list.textContent = "";
         state.tabs.forEach(function (tab) {
             const el = document.createElement("div");
-            el.className = "ptab" + (tab.active ? " ptab--active" : "") + (tab.dirty ? " ptab--dirty" : "");
+            const aiIcon = Object.prototype.hasOwnProperty.call(AI_ICONS, tab.ai) ? AI_ICONS[tab.ai] : null;
+            el.className = "ptab" + (tab.active ? " ptab--active" : "") + (tab.dirty ? " ptab--dirty" : "") +
+                (aiIcon ? " ptab--ai-" + tab.ai : "");
             el.dataset.id = tab.id;
             el.title = tab.tooltip || tab.title;
-            el.innerHTML = FOLDER_ICON + '<span class="ptab-label"></span>' +
+            el.innerHTML = (aiIcon || FOLDER_ICON) + '<span class="ptab-label"></span>' +
                 '<button class="ptab-close" tabindex="-1">&times;</button>';
             el.querySelector(".ptab-label").textContent = tab.title;
             list.appendChild(el);
