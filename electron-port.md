@@ -209,8 +209,9 @@ The Tauri workflows and `src-tauri/` live on in the `tauri` branch (12). Remove 
 - DMG: set `dmg.sign: true`, then notarize and staple the DMG in a step after the build
   (`xcrun notarytool submit --wait`, `xcrun stapler staple`). Fail the job if
   `stapler validate` fails on the DMG.
-- Licence: the Tauri DMG shows `src-tauri/license/phoenix-eula`. Keep that.
-- Icons: `src-tauri/icons-mac/icon.icns`.
+- Licence: the Tauri DMG shows `src-tauri/license/phoenix-eula` (now on the `tauri` branch only;
+  the copy here is `src-electron/installer/license.txt`). Keep that.
+- Icons: `src-electron/installer/icons-mac/icon.icns` (moved from `src-tauri/icons-mac/`).
 - Pull request test builds must stay unsigned (`CSC_IDENTITY_AUTO_DISCOVERY=false`).
 
 ### 5.3 Windows
@@ -607,6 +608,10 @@ test builds, not run).
    update PR, then the site links PR.
 7. Remove `src-tauri/`, the Tauri workflows and `src-build/win/*.exe` from `main`. Move the
    icons, the licence and the plist content that are still needed out of `src-tauri/` first.
+   Done: see `tauriCleanup.md`. The icons are in `src-electron/installer/`, and
+   `src-build/mac/filesToSign` (5.2) is removed, notarization is the check. `main` still opens
+   the version bump pull request for the `tauri` branch and still writes `docs/tauri/` for a
+   Tauri release.
 
 ### High level todo list (2026-12-27)
 

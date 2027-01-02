@@ -53,7 +53,7 @@ jobs:
           npm ci
           npm run releaseDistTestDebug
 
-      - name: Run tauri unit tests
+      - name: Run unit tests
         uses: nick-fields/retry@v3
         id: linuxRunUnit
         continue-on-error: true
@@ -62,7 +62,7 @@ jobs:
           max_attempts: 3
           command: xvfb-run src-electron/dist/phoenix-test-runner.appimage --run-tests=unit -q
 
-      - name: Run tauri integration tests
+      - name: Run integration tests
         uses: nick-fields/retry@v3
         id: linuxRunIntegration
         continue-on-error: true
@@ -71,7 +71,7 @@ jobs:
           max_attempts: 3
           command: xvfb-run src-electron/dist/phoenix-test-runner.appimage --run-tests=integration -q
 
-      - name: Run tauri mainview tests
+      - name: Run mainview tests
         uses: nick-fields/retry@v3
         id: linuxRunMainview
         continue-on-error: true
@@ -80,7 +80,7 @@ jobs:
           max_attempts: 3
           command: xvfb-run src-electron/dist/phoenix-test-runner.appimage --run-tests=mainview -q
 
-      - name: Run tauri livepreview tests
+      - name: Run livepreview tests
         uses: nick-fields/retry@v3
         id: linuxRunLivepreview
         continue-on-error: true
@@ -89,7 +89,7 @@ jobs:
           max_attempts: 3
           command: xvfb-run src-electron/dist/phoenix-test-runner.appimage --run-tests=livepreview -q
 
-      - name: Run tauri LegacyInteg tests
+      - name: Run LegacyInteg tests
         uses: nick-fields/retry@v3
         id: linuxRunLegacyInteg
         continue-on-error: true
@@ -104,18 +104,18 @@ jobs:
           echo "Linux tests failed, marking step as failed"
           echo "Failed tests:"
           if [ "${{ steps.linuxRunUnit.outcome }}" == "failure" ]; then
-            echo "- Run tauri unit tests"
+            echo "- Run unit tests"
           fi
           if [ "${{ steps.linuxRunIntegration.outcome }}" == "failure" ]; then
-            echo "- Run tauri integration tests"
+            echo "- Run integration tests"
           fi
           if [ "${{ steps.linuxRunMainview.outcome }}" == "failure" ]; then
-            echo "- Run tauri mainview tests"
+            echo "- Run mainview tests"
           fi
           if [ "${{ steps.linuxRunLivepreview.outcome }}" == "failure" ]; then
-            echo "- Run tauri livepreview tests"
+            echo "- Run livepreview tests"
           fi
           if [ "${{ steps.linuxRunLegacyInteg.outcome }}" == "failure" ]; then
-            echo "- Run tauri LegacyInteg tests"
+            echo "- Run LegacyInteg tests"
           fi
           exit 1

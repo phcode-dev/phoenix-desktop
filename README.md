@@ -7,10 +7,10 @@ Please see https://github.com/phcode-dev/phoenix on how to Contribute or get in 
 Experimental development- Work in progress, Track status here: https://github.com/orgs/phcode-dev/projects/1/views/1
 
 # Development Setup
-We use [Tauri](https://tauri.app/) as our app shell. We maintain the [phcode-tauri-shell](https://github.com/phcode-dev/phoenix-desktop) and
-[phcode static website](https://github.com/phcode-dev/phoenix) code in two separate repositories. This 
-separation is intended to simplify development by distinctly isolating the shell and phcode. For instance,
-if you are solely developing the shell internals, you can always construct an empty tauri app without having to build phoenix.
+We use [Electron](https://www.electronjs.org/) as our app shell (`src-electron/`). We maintain the
+[shell](https://github.com/phcode-dev/phoenix-desktop) and the
+[phcode static website](https://github.com/phcode-dev/phoenix) code in two separate repositories. This
+separation is intended to simplify development by distinctly isolating the shell and phcode.
 
 Follow the below
 instructions to set up development environment.
@@ -18,8 +18,7 @@ instructions to set up development environment.
 ## Prerequisites
 
 1. Setup [node and npm 16+](https://nodejs.org/en/download/).
-2. Setup [tauri prerequisites]( https://tauri.app/v1/guides/getting-started/prerequisites/) for your platform.
-3. Setup Install gulp globally once with `npm install -g gulp-cli` (use `sudo npm install -g gulp-cli` in *nix systems)
+2. Setup Install gulp globally once with `npm install -g gulp-cli` (use `sudo npm install -g gulp-cli` in *nix systems)
 
 ## Get the code for development
 Get [phoenix](https://github.com/phcode-dev/phoenix) and [phoenix-desktop](https://github.com/phcode-dev/phoenix-desktop) into two folders in your computer.
@@ -30,9 +29,8 @@ git clone https://github.com/phcode-dev/phoenix.git
 > **_IMPORTANT:_**  `phoenix` and `phoenix-desktop` should be within the same parent directory!!!
 
 ## Running Phoenix Desktop Development Builds
-For development, tauri will directly load the phcode static
-server url "localhost:8000/src" from the phoenix repo. So you
-can quickly iterate changes without rebuilding tauri src for each change. Just a simple reload will suffice.
+For development, the shell loads phcode from the `src` folder of the phoenix repo next to it. So you
+can quickly iterate changes without rebuilding the shell for each change. Just a simple reload will suffice.
 
 1. Setup and run `phoenix` by following the steps.
    ```bash
@@ -48,9 +46,9 @@ can quickly iterate changes without rebuilding tauri src for each change. Just a
    npm install
    npm run serve
    ``` 
-   Phoenix Desktop will start compiling and the editor window should appear after the build is done.
+   The editor window should appear.
 3. Now you can make changes to [phoenix](https://github.com/phcode-dev/phoenix) and [phoenix-desktop](https://github.com/phcode-dev/phoenix-desktop) independently and see changes live.
-   * Changes in `phoenix-desktop` folder built with Tauri will be auto compiled and live patched on save.
+   * To load changes in the `phoenix-desktop/src-electron` folder, quit and run `npm run serve` again.
    * To load changes in `phoenix` folder, just reload Phoenix by pressing `f5` in the Phoenix window just like you would do on the browser versions of Phoenix.
 
 ## Building release binaries locally for development/testing
@@ -58,10 +56,11 @@ can quickly iterate changes without rebuilding tauri src for each change. Just a
 > Note: For the majority of development tasks, it's not necessary to build the release artifacts locally,
 > as outlined in this section. Most development requirements can be met by simply following the instructions
 > provided in the [Running Phoenix Desktop Development Builds](#running-phoenix-desktop-development-builds) section.
-> This process is mainly required when you want to test something specific that might behave differently under the `tauri://` protocol.
+> This process is mainly required when you want to test something specific that might behave differently in a packaged app.
 
-Tauri development builds load phcode from `https://` url. But the release build uses packaged assets with custom tauri url
-`tauri://`. So there may be some cases where the behavior is different between the release builds and development builds.
+Development builds load phcode from the phoenix source folder. The release build loads the assets that are packaged in
+the app. Both use the `phtauri://` url. There may be some cases where the behavior is different between the release
+builds and development builds.
 
 > **_IMPORTANT:_**  `phoenix` and `phoenix-desktop` projects should be within the same parent directory for the below commands to work!!!
 
@@ -131,15 +130,11 @@ To build for the other processor architecture, add `-- arch=x64` or `-- arch=arm
 (`npm run releaseDistBundle -- arch=x64` makes the Intel build on an Apple Silicon Mac). The
 build takes the prebuilt native modules of that architecture.
 
-To build the old Tauri shell in place of Electron, add `-- tauri` to any of these commands
-(`npm run releaseDist -- tauri`).
-
 
 ## Building release binaries and installers in GitHub actions
 The npm commands that begin with `_ci-*` are exclusively designed to execute in a GitHub Actions environment.
 These commands are not typically executed on your local machine unless you're actively working on the GitHub
-Actions workflows. However, if you need to run these locally for testing, look for `#uncomment_line_for_local_build_1`
-in the codebase and uncomment the corresponding line.
+Actions workflows.
 
 > NB: Make sure not to check in any artists created by the build process!!!
 
@@ -155,30 +150,24 @@ To run the ci-release script, you can use the following steps:
 cd phoenix-desktop
 npm install
 npm run _ci-release:prod
-npm run tauri build --debug
-# or if you want the release builds, use `npm run tauri build`
+# Linux: builds the AppImage
+npm run _ci-releaseElectronApp
+# Windows and macOS: builds the signed installers. It needs the signing secrets, see electron-port.md
+npm run _ci-releaseElectronInstaller
 ```
 
 ### Execution Workflow
 The script will begin by cloning the repository identified in the `phoenixRepo` section of the `package.json` file.
 Next, it will build the corresponding stage as specified in the `npm run _ci-release:<stage>` command and will
-generate the necessary distribution folders in `phoenix/dist`. Following this, it will patch the Tauri configuration files
-to use the generated distribution folder for creating the release builds.
+generate the necessary distribution folders in `phoenix/dist`. Following this, it copies the distribution folder and
+`src-node` into `src-electron/` and writes the config of the stage (`src-electron/config-effective.json`).
 
-The actual release artifacts will then be built by the tauri action `tauri-apps/tauri-action@v0` specified in the
-`tauri-build.yml` file. Finally, it will generate a draft release.
+The actual release artifacts are then built with electron-builder by the `electron-build.yml` workflow, which is
+called by `electron-build-dev.yml`, `electron-build-staging.yml` and `electron-build-prod.yml` on a push to the `dev`,
+`staging` and `prod` branches. Finally, it will generate a draft release.
 
 Remember, the `npm run _ci-*` commands are designed to execute in the GitHub Actions environment.
 They're not typically used for local machine executions unless you're working on or testing the GitHub Actions workflows themselves.
-
-### Building the demo app
-If you dont want to build phcode and just build a demo app with similar config as phcode(You may do this
-if you are working on the release generation or build tooling and don't want to wait for phcode to build
-every time you want to test the build). Just run this command:
-
-```bash
-npm run tauriBuildDemoApp
-```
 
 # License
 

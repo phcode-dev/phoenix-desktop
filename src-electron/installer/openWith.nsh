@@ -1,7 +1,7 @@
 ; "Open with" entries of the Windows installer: the file types that Phoenix Code opens, the
 ; "Open with Phoenix Code" entry in the menu of these files, and "Open as Phoenix Code project" in
 ; the menu of a folder. The same entries as the Tauri installer wrote (SetupPhcode and
-; un.CleanPhcode in src-tauri/src/bundle/windows/nsis/installer.nsi), with two differences:
+; un.CleanPhcode in src-tauri/src/bundle/windows/nsis/installer.nsi on the `tauri` branch), with two differences:
 ;   - They are written for the kind of install (SHELL_CONTEXT): the current user, or all users.
 ;   - The uninstaller leaves a file type alone if another app has taken it since.
 ; Explorer starts the exe with the file as an argument. The app reads it at start (get-cli-args)

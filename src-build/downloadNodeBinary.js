@@ -5,7 +5,7 @@ import AdmZip from 'adm-zip';
 import {fileURLToPath} from 'url';
 import {dirname} from 'path';
 import * as fsExtra from "fs-extra";
-import {getPlatformDetails, getSideCarBinName, removeDir} from "./utils.js";
+import {getPlatformDetails, removeDir} from "./utils.js";
 import axios from 'axios';
 import axiosRetry from 'axios-retry';
 const __filename = fileURLToPath(import.meta.url);
@@ -229,18 +229,7 @@ async function copyLatestNodeForBuild(platform, arch) {
     }
 
     const srcNode = (platform === "win") ? `${fullPathOfNode}\\node.exe` : `${fullPathOfNode}/bin/node`;
-    const destFileName = getSideCarBinName(platform, arch);
-    const tauriDestNode = (platform === "win") ? `${__dirname}\\..\\src-tauri\\${destFileName}` : `${__dirname}/../src-tauri/${destFileName}`;
-
-    try {
-        fs.copyFileSync(srcNode, tauriDestNode);
-        console.log("File copied successfully!");
-    } catch (err) {
-        console.log("Error Found:", err);
-        throw new Error(err);
-    }
-
-    // Also copy to src-electron/bin folder
+    // Copy to src-electron/bin folder
     const electronBinDir = (platform === "win") ? `${__dirname}\\..\\src-electron\\bin` : `${__dirname}/../src-electron/bin`;
     const electronBinName = (platform === "win") ? "phnode.exe" : "phnode";
     const electronDestNode = (platform === "win") ? `${electronBinDir}\\${electronBinName}` : `${electronBinDir}/${electronBinName}`;

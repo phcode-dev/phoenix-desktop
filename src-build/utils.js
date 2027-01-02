@@ -82,31 +82,6 @@ export function getPlatformDetails() {
     }
 }
 
-export function getSideCarBinName(platform, arch) {
-    if (platform === "linux" && arch === "x64") {
-        return "phnode-x86_64-unknown-linux-gnu";
-    }
-    if (platform === "darwin" && arch === "x64") {
-        return "phnode-x86_64-apple-darwin";
-    }
-    if (platform ==="darwin" && arch === "arm64"){
-        return "phnode-aarch64-apple-darwin";
-    }
-    if (platform === "win" && arch === "x64") {
-        return "phnode-x86_64-pc-windows-msvc.exe";
-    }
-    if (platform === "win" && arch === "arm64") {
-        return "phnode-aarch64-pc-windows-msvc.exe";
-    }
-   throw new Error(`unsupported ${platform} ${arch}`);
-}
-
-const METRIC_URL_FOR_STAGE = {
-    "dev": "https://dev.phcode.dev/desktop-metrics.html",
-    "stage": "https://staging.phcode.dev/desktop-metrics.html",
-    "production": "https://phcode.dev/desktop-metrics.html"
-};
-
 /**
  * Patches the electron build inputs so each stage has a unique app identity in linux:
  *   - src-electron/package.json `desktopName` (Electron 41.5+ uses this as the Wayland app_id)
@@ -129,37 +104,6 @@ export function patchElectronStageBranding(electronDir, productName) {
     fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
 }
 
-export function patchTauriConfigWithMetricsHTML(tauriConf, useClonedPhoenix) {
-    const platform = getPlatformDetails().platform;
-    let phoenixConfigPath = (platform === "win") ? `${__dirname}\\..\\..\\phoenix\\dist\\config.json`
-        : `${__dirname}/../../phoenix/dist/config.json`;
-    if(useClonedPhoenix){
-        phoenixConfigPath = (platform === "win") ? `${__dirname}\\..\\phoenix\\dist\\config.json`
-            : `${__dirname}/../phoenix/dist/config.json`;
-    }
-    console.log("Reading Phoenix config file: ", phoenixConfigPath);
-    let phoenixConfigJson = JSON.parse(fs.readFileSync(phoenixConfigPath));
-    const phoenixStageInDist = phoenixConfigJson.config.environment;
-    console.log("Phoenix stage in dist folder is: ", phoenixStageInDist);
-    const metricsURLToUse = METRIC_URL_FOR_STAGE[phoenixStageInDist];
-    if(!metricsURLToUse){
-        throw new Error("Unknown Phoenix stage(config.environment) in file " + phoenixConfigPath);
-    }
-    const window = tauriConf.tauri.windows[1];
-    if(window.label !== "healthData"){
-        throw new Error("Expected tauriConf.json- tauri.windows[1].label to be 'healthData'");
-    }
-    window.url = metricsURLToUse;
-    const metricsPageURL = new URL(metricsURLToUse)
-    const dangerousRemoteDomainIpcAccess = tauriConf.tauri.security.dangerousRemoteDomainIpcAccess;
-    for(let ipc of dangerousRemoteDomainIpcAccess) {
-        if(ipc.windows.includes("healthData")){
-            ipc.scheme = "https";
-            ipc.domain = metricsPageURL.host;
-        }
-    }
-    console.log("Window Metrics url ", tauriConf.tauri.windows[1].url);
-}
 /**
  * Removes the packages that npm installed into a src-node copy as links (`file:` dependencies).
  * phoenix/src-node/package.json has `"phoenix": "file:.."`, which npm installs as the link
