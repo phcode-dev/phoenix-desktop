@@ -231,6 +231,7 @@
     let fileDragTimer = 0;
     function fileDragEnded() {
         clearTimeout(fileDragTimer);
+        fileDragTimer = 0;
         document.querySelector(".ptabs").classList.remove("ptabs--file-drag");
     }
     function fileDragSeen() {
@@ -239,6 +240,15 @@
         fileDragTimer = setTimeout(fileDragEnded, FILE_DRAG_SEEN_FOR_MS);
     }
     window.tabStrip.onFileDrag(fileDragSeen);
+    // The end of a drag is not always told (it can end outside the window). The pointer moving or pressing on
+    // the strip is a sure sign that no drag is on: pointer events do not come during one.
+    function pointerSeen() {
+        if (fileDragTimer) {
+            fileDragEnded();
+        }
+    }
+    document.addEventListener("pointermove", pointerSeen, true);
+    document.addEventListener("pointerdown", pointerSeen, true);
     document.addEventListener("dragenter", function (event) {
         if (hasFiles(event)) {
             fileDragSeen();
