@@ -295,6 +295,8 @@ async function gracefulShutdown(exitCode = 0) {
             await exitWithPendingKeychainCall();
             return;
         }
+        // a view that is left over keeps the app from ending
+        projectTabs.removeProblemViews();
         app.exit(pendingExitCode);
     } catch (err) {
         console.error('Error during shutdown:', err);

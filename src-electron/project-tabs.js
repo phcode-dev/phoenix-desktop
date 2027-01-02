@@ -608,7 +608,7 @@ function createHost(bounds) {
             const updaterView = appUpdater().isShownIn(host) && appUpdater().getView();
             if (updaterView && !updaterView.webContents.isDestroyed()) {
                 updaterView.webContents.focus();
-            } else if (host.problemCardOf && !host.problemView.webContents.isDestroyed()) {
+            } else if (host.problemCardOf && host.problemView && !host.problemView.webContents.isDestroyed()) {
                 // the card over a tab that hangs or crashed takes the keys
                 host.problemView.webContents.focus();
             } else if (host.active && !host.active.destroyed && !host.active.webContents.isDestroyed()) {
@@ -664,10 +664,7 @@ function createHost(bounds) {
     win.on('closed', () => {
         clearTimeout(host._keyboardToPageTimer);
         appUpdater().detachFrom(host);
-        if (host.problemView && !host.problemView.webContents.isDestroyed()) {
-            // a window does this for its page, a view does not
-            host.problemView.webContents.close();
-        }
+        removeProblemView(host);
         hosts.delete(host);
         sessionChanged();
         if (lastFocusedHost === host) {
@@ -977,6 +974,28 @@ function showProblemCard(host) {
     }
 }
 
+/**
+ * Ends the view with the card of a window. A window does that for its page, not for a view: one that is
+ * left over when the app quits keeps it from ending. So it goes with the last tab of its window, with the
+ * window, and before the app exits.
+ */
+function removeProblemView(host) {
+    const view = host.problemView;
+    if (!view) {
+        return;
+    }
+    host.problemView = null;
+    host.problemViewReady = false;
+    host.problemCardOf = null;
+    if (!host.win.isDestroyed()) {
+        host.win.contentView.removeChildView(view);
+    }
+    if (!view.webContents.isDestroyed()) {
+        // a window does this for its page, a view does not
+        view.webContents.close();
+    }
+}
+
 function createProblemView(host) {
     const view = new WebContentsView({
         webPreferences: {
@@ -992,11 +1011,15 @@ function createProblemView(host) {
     host.problemView = view;
     host.problemViewReady = false;
     host.problemCardOf = null;
-    problemViewHosts.set(view.webContents.id, host);
-    view.webContents.once('destroyed', () => problemViewHosts.delete(view.webContents.id));
+    // the id is read now: the view has no webContents any more when that one tells it is destroyed
+    const webContentsId = view.webContents.id;
+    problemViewHosts.set(webContentsId, host);
+    view.webContents.once('destroyed', () => problemViewHosts.delete(webContentsId));
     view.webContents.once('did-finish-load', () => {
-        host.problemViewReady = true;
-        showProblemCard(host);
+        if (host.problemView === view) {
+            host.problemViewReady = true;
+            showProblemCard(host);
+        }
     });
     view.webContents.loadFile(path.join(__dirname, 'tab-strip', 'problem.html'));
 }
@@ -1082,6 +1105,8 @@ function destroyTab(tab) {
 
     if (host.tabs.length === 0) {
         host.active = null;
+        // no tab is left to show a card for, and the window may stay for a while (see below)
+        removeProblemView(host);
         // This tab is still in the label registry (it leaves it below). If it is the only entry, nothing else
         // is open and the app is about to quit: with an update waiting, the window stays and shows the updater
         // page until the update is installed. The shell ends the app after that (see main.js).
@@ -2170,6 +2195,7 @@ module.exports = {
     setAiStatus,
     setTabProblem,
     reloadTabWithProblem,
+    removeProblemViews: () => hosts.forEach(removeProblemView),
     setStrings,
     setWindowTitleFromActiveTab,
     getLastFocusedHost: () => lastFocusedHost

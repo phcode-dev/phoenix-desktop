@@ -18,7 +18,8 @@ jobs:
       matrix:
         os: [ ubuntu-22.04, windows-latest, macos-15 ]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    # a job takes 7 to 10 minutes when all is well
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: setup node
@@ -54,8 +55,11 @@ jobs:
 
       - name: Run project tab checks (linux)
         if: runner.os == 'Linux'
+        # 4 to 6 minutes when all is well; room for one run that is tried again
+        timeout-minutes: 15
         run: xvfb-run -a node src-electron/test-tabs/run-ci.js
 
       - name: Run project tab checks
         if: runner.os != 'Linux'
+        timeout-minutes: 15
         run: node src-electron/test-tabs/run-ci.js
