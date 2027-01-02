@@ -1372,7 +1372,19 @@ async function runRestoreCheck() {
                     near(now.x, saved.bounds.x, 60) && near(now.y, saved.bounds.y, 60) &&
                     displayOf(now) === displayOf(saved.bounds) && host.win.isMaximized() === saved.isMaximized };
         });
-        r.windowsPlaced = r.placed.length === hostsNow.length && r.placed.every(window => window.ok);
+        // --expect-fresh: the session is not opened again, the app starts with one window as a first start does
+        const expectFresh = process.argv.includes('--expect-fresh');
+        r.windowsPlaced = expectFresh || (r.placed.length === hostsNow.length && r.placed.every(window => window.ok));
+        r.asked = askedToReopen;
+        r.askedAsExpected = askedToReopen === (arg('expect-asked', 'false') === 'true');
+        r.copyKept = fs.existsSync(path.join(path.dirname(require('../tab-session').sessionFilePath()),
+            'tab-session.last.json'));
+        r.copyAsExpected = !expectFresh || !askedToReopen || r.copyKept;
+        // a fresh start that the user chose opens the default project, not the project Phoenix had open last
+        const defaultProject = sessionOfLastRun && sessionOfLastRun.defaultProject;
+        r.freshProject = expectFresh && askedToReopen ? tabs[0].projectPath : undefined;
+        r.freshAsExpected = !(expectFresh && askedToReopen) ||
+            (!!defaultProject && !!tabs[0].projectPath && samePath(tabs[0].projectPath, defaultProject));
         r.mainIsLoaded = tabs.some(tab => tab.label === 'main' && !tab.lazyUrl);
         // a tab that is not loaded loads when the user goes to it
         const lazy = tabs.find(tab => tab.lazyUrl);
@@ -1386,13 +1398,40 @@ async function runRestoreCheck() {
         }
         const expectWindows = Number(arg('expect-windows', '0')), expectTabs = Number(arg('expect-tabs', '0'));
         r.ok = r.windows === expectWindows && r.tabCount === expectTabs && r.oneActivePerWindow && r.loadedOnlyActive &&
-            r.notLoadedHaveNoPage && r.mainIsLoaded && r.windowsPlaced && r.activeReady.every(tab => tab.readyMs >= 0 && tab.folderMatches) &&
+            r.notLoadedHaveNoPage && r.mainIsLoaded && r.windowsPlaced && r.askedAsExpected && r.copyAsExpected && r.freshAsExpected && r.activeReady.every(tab => tab.readyMs >= 0 && tab.folderMatches) &&
             (expectTabs === expectWindows || (!!r.loadsWhenShown && r.loadsWhenShown.readyMs >= 0 && r.loadsWhenShown.folderMatches));
     } catch (err) {
         r.error = String(err && err.stack || err);
     }
     log('session restored:', JSON.stringify(r).slice(0, 1500));
     fs.writeFileSync(path.join(SCENARIO_DIR, 'results.json'), JSON.stringify({ steps: { 'session restored': r } }, null, 2));
+    if (arg('set-reopen')) {
+        // the user changes the setting in Phoenix, which sends it to the shell, which keeps it
+        const wanted = arg('set-reopen') === 'true';
+        const sessionFile = require('../tab-session').sessionFilePath();
+        const kept = () => {
+            try { return JSON.parse(fs.readFileSync(sessionFile, 'utf8')).reopen; } catch (e) { return undefined; }
+        };
+        const loaded = projectTabs.allTabs().find(tab => !tab.lazyUrl);
+        r.settingFromPhoenix = await loaded.webContents.executeJavaScript(
+            `(function () { const prefs = brackets.getModule("preferences/PreferencesManager");
+                if (!prefs.getPreference("reopenLastTabsAndWindows")) { return false; }
+                prefs.set("reopenLastTabsAndWindows", ${wanted}); return true; })()`, true);
+        if (!r.settingFromPhoenix) {
+            // a Phoenix build from before the setting: the shell is told directly
+            require('../tab-session').setReopenWanted(wanted);
+        }
+        r.settingKept = await waitFor(() => kept() === wanted, 10000, true);
+        r.ok = r.ok && r.settingKept;
+        fs.writeFileSync(path.join(SCENARIO_DIR, 'results.json'), JSON.stringify({ steps: { 'session restored': r } }, null, 2));
+    }
+    if (arg('end') === 'crash') {
+        // The app ends without a quit, as in a crash: no window is asked, nothing is written. Its processes
+        // are ended first, they would be left behind.
+        await require('../main-app-ipc').terminateAllProcesses();
+        process.kill(process.pid, 'SIGKILL');
+        return;
+    }
     app.quit();
     // reached only if the app does not quit
     await sleep(25000);
@@ -1408,6 +1447,14 @@ if (process.argv.includes('--restored')) {
         console.error('No session of the last run:', e.message);
     }
 }
+
+// --reopen-answer=reopen|fresh: what the user answers if the shell asks whether to open the session again
+// (it asks after a run that did not end by a quit)
+let askedToReopen = false;
+require('../project-tabs').setReopenAnswerForTest(() => {
+    askedToReopen = true;
+    return arg('reopen-answer', 'reopen') === 'reopen';
+});
 
 require('../main.js');
 

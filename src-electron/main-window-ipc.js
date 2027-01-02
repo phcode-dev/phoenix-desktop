@@ -5,6 +5,7 @@ const { isTrustedOrigin, updateTrustStatus, cleanupTrust, assertTrusted } = requ
 const { DEFAULTS, trackWindowState } = require('./window-state');
 const { openUrlInWindowsBrowser } = require('./windows-browser-launcher');
 const projectTabs = require('./project-tabs');
+const tabSession = require('./tab-session');
 
 const PHOENIX_WINDOW_PREFIX = 'phcode-';
 const PHOENIX_EXTENSION_WINDOW_PREFIX = 'extn-';
@@ -490,7 +491,8 @@ function registerWindowIpcHandlers() {
     });
 
     // Tells the shell which project a tab has open, for the tab strip and to open a project in one tab only.
-    // info: { projectPath: platform path, projectName, hasUnsavedChanges, strings, locale }, each one
+    // info: { projectPath: platform path, projectName, hasUnsavedChanges, strings, locale,
+    // reopenLastTabsAndWindows }, each one
     // optional. Nothing to do for a normal window.
     ipcMain.handle('set-tab-info', (event, info) => {
         assertTrusted(event);
@@ -514,6 +516,10 @@ function registerWindowIpcHandlers() {
         if (typeof info.defaultProjectPath === 'string' && info.defaultProjectPath) {
             // what the + button of the tab strip opens
             projectTabs.setDefaultProjectPath(info.defaultProjectPath);
+        }
+        if (typeof info.reopenLastTabsAndWindows === 'boolean') {
+            // the setting of the user; the shell keeps it, as it decides at start before any Phoenix runs
+            tabSession.setReopenWanted(info.reopenLastTabsAndWindows);
         }
         if (info.strings) {
             // the text of the tab strip and its menus, in the language of Phoenix

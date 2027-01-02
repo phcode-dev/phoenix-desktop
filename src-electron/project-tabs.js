@@ -1362,6 +1362,7 @@ let defaultProjectPath = null;
 
 function setDefaultProjectPath(projectPath) {
     defaultProjectPath = projectPath || null;
+    tabSession.setDefaultProject(defaultProjectPath);
 }
 
 /**
@@ -1673,19 +1674,56 @@ function openSession(session, flags) {
     return firstHost;
 }
 
+let reopenAnswerForTest = null;
+
+/**
+ * The last run did not end by a quit (a crash, a kill, a power cut). What was open may be the reason, so the
+ * user is asked before it is opened again.
+ * @return {Promise<boolean>} true to open the session again
+ */
+async function askToReopenSession() {
+    if (reopenAnswerForTest) {
+        return reopenAnswerForTest();
+    }
+    const answer = await dialog.showMessageBox({
+        type: 'question',
+        buttons: [STRINGS.REOPEN_SESSION_CONFIRM, STRINGS.REOPEN_SESSION_START_FRESH],
+        defaultId: 0,
+        cancelId: 0,
+        message: STRINGS.REOPEN_SESSION_TITLE,
+        detail: STRINGS.REOPEN_SESSION_MESSAGE
+    });
+    return answer.response === 0;
+}
+
+/** For the checks of the shell: answers the question of askToReopenSession in place of the user. */
+function setReopenAnswerForTest(answer) {
+    reopenAnswerForTest = answer;
+}
+
 /**
  * Creates the first project window of the app. With a session of the last run, its windows and tabs are
  * opened again; else one window with one tab ('main').
  * @param {Object} windowOptions as returned by getWindowOptions() of window-state.js
  * @param {Object} [options]
  * @param {string[]} [options.flags] see openSession
- * @return {{host: Host, restored: boolean}} restored: the last session was opened again. What the app was
- *     started with is then not opened by the first tab: the caller hands it to handleOpenRequest.
+ * @return {Promise<{host: Host, restored: boolean}>} restored: the shell gave the first Phoenix its command
+ *     line (the last session was opened again, or the default project after a run that ended unexpectedly).
+ *     What the app was started with is then for the shell to open, see handleOpenRequest.
  */
-function createFirstWindow(windowOptions, options = {}) {
+async function createFirstWindow(windowOptions, options = {}) {
     // the language of the last run, until Phoenix reports its own
     shellStrings.loadSaved();
-    const session = tabSession.load();
+    const last = tabSession.load();
+    let session = last.reopenWanted ? last.session : null;
+    let startFresh = false;
+    if (session && last.endedUnexpectedly && !(await askToReopenSession())) {
+        // What was open may be why the last run ended. It is not opened, and not lost either.
+        tabSession.keepCopy();
+        session = null;
+        startFresh = true;
+    }
+    tabSession.markRunning(true);
     if (session) {
         return { host: openSession(session, options.flags || []), restored: true };
     }
@@ -1693,6 +1731,13 @@ function createFirstWindow(windowOptions, options = {}) {
     const host = createHost(bounds);
     if (_wasMaximized) {
         host.win.maximize();
+    }
+    if (startFresh && last.defaultProject) {
+        // Not the project that Phoenix had open last, which may be why the last run ended. Phoenix gets its
+        // command line from the shell here, so the shell opens what the app was started with (restored).
+        addTab(host, { label: 'main', projectPath: last.defaultProject,
+            url: phoenixUrlForProject(last.defaultProject, options.flags || []) });
+        return { host, restored: true };
     }
     addTab(host, { label: 'main', url: phoenixLoadURL });
     return { host, restored: false };
@@ -1729,6 +1774,7 @@ module.exports = {
     tabForOpenRequest,
     handleOpenRequest,
     keepSessionAsItIs,
+    setReopenAnswerForTest,
     openRequestsTakenBy,
     setOpenWaitsForTest,
     quitAll,

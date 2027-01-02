@@ -23,6 +23,7 @@ const { registerWindowIpcHandlers, setOnAllWindowsClosed } = require('./main-win
 const { assertTrusted } = require('./ipc-security');
 const { getWindowOptions, trackWindowState } = require('./window-state');
 const projectTabs = require('./project-tabs');
+const tabSession = require('./tab-session');
 const appUpdater = require('./app-updater');
 const { gaMetricsURL, version, productName } = require('./config');
 
@@ -218,7 +219,7 @@ async function createWindow() {
     // The app window holds project tabs (see project-tabs.js). Phoenix loads in its first tab with the label
     // 'main' (mirrors Tauri's window labeling). The window opens with the restored size and position.
     // With a session of the last run, its windows and tabs are opened again.
-    const { host, restored } = projectTabs.createFirstWindow(getWindowOptions(), { flags: getStartupFlags() });
+    const { host, restored } = await projectTabs.createFirstWindow(getWindowOptions(), { flags: getStartupFlags() });
     // Track window state for persistence
     trackWindowState(host.win);
     if (restored) {
@@ -285,6 +286,8 @@ async function gracefulShutdown(exitCode = 0) {
         return; // Already shutting down
     }
     isShuttingDown = true;
+    // the app ends by a quit: the next start opens the session without asking
+    tabSession.markRunning(false);
     console.log('Initiating graceful shutdown...');
     try {
         await terminateAllProcesses();
@@ -549,6 +552,7 @@ app.on('window-all-closed', () => {
 // closed, without coming through gracefulShutdown's exit. It must not reach the normal exit either while a
 // keychain call is out: hold the quit, give the call its time to return, then exit or force the exit.
 app.on('will-quit', (event) => {
+    tabSession.markRunning(false);
     if (!hasPendingKeychainCalls()) {
         return;
     }
