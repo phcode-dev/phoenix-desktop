@@ -65,6 +65,11 @@ html, body {
     app-region: drag;
 }
 
+/* While files are dragged over the window the strip is no drag area: a drag area gets no drop either. */
+.ptabs.ptabs--file-drag {
+    app-region: no-drag;
+}
+
 /* + follows the last tab. The list takes the room its tabs need and shrinks when they fill the strip.
    When the tabs are at their minimum width the list scrolls sideways. The side padding (taken back by the
    margin) keeps the wings of the first and the last tab inside the scrolling box. */

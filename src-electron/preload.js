@@ -219,3 +219,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     updaterQuitDone: (result) => ipcRenderer.invoke('updater-quit-done', result),
     updaterRestartNow: () => ipcRenderer.invoke('updater-restart-now')
 });
+
+// Files dragged from the OS over this page. In a project tab the shell tells the tab strip of the window, which
+// then takes a drop too (see tab-strip/strip.js). At most one message in half a second.
+let fileDragToldAt = 0;
+window.addEventListener('dragover', (event) => {
+    const types = event.dataTransfer && event.dataTransfer.types;
+    if (!types || Array.prototype.indexOf.call(types, 'Files') === -1 || Date.now() - fileDragToldAt < 500) {
+        return;
+    }
+    fileDragToldAt = Date.now();
+    ipcRenderer.send('os-file-drag');
+}, true);

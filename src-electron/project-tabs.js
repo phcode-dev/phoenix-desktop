@@ -1140,8 +1140,14 @@ async function routeOpenRequest(openPaths, payload, options = {}) {
     let tabToShow = null;
     const filesOfTab = new Map();
     for (const file of files) {
-        const inActiveTab = options.filesInActiveTab && ownHost();
-        const tab = inActiveTab ? inActiveTab.active : tabForOpenRequest([file]);
+        let tab;
+        if (options.filesInTab instanceof Tab && !options.filesInTab.destroyed) {
+            tab = options.filesInTab;
+        } else if (options.filesInTab) {
+            tab = ownHost() && ownHost().active;
+        } else {
+            tab = tabForOpenRequest([file]);
+        }
         if (!tab) {
             continue;
         }
@@ -1174,8 +1180,8 @@ async function routeOpenRequest(openPaths, payload, options = {}) {
  * @param {Object} payload of the 'single-instance' event: args, cwd
  * @param {Object} [options]
  * @param {Host} [options.host] the window that new tabs open in. Default: the window the user used last.
- * @param {boolean} [options.filesInActiveTab] files open in the active tab of that window, whichever project
- *     holds them. For files dropped on the tab strip.
+ * @param {Tab|boolean} [options.filesInTab] files open in this tab, or with true in the active tab of that
+ *     window, whichever project holds them. For files dropped on the tab strip.
  * @return {Promise} resolves when the request is handled
  */
 function handleOpenRequest(openPaths, payload, options) {
@@ -1398,14 +1404,16 @@ function registerStripIpcHandlers() {
         refocusActiveTab(host);
     });
     // Files and folders dropped on the strip: a folder opens in a new tab of this window (or its tab is shown),
-    // a file opens in the tab that is active in this window.
-    ipcMain.on('tab-strip-drop', (event, paths) => {
+    // a file opens in the tab it was dropped on, which becomes the active one; dropped beside the tabs, in the
+    // tab that is active in this window.
+    ipcMain.on('tab-strip-drop', (event, paths, onTabId) => {
         const host = stripHost(event);
+        const onTab = typeof onTabId === 'string' ? stripTab(host, onTabId) : null;
         const openPaths = (Array.isArray(paths) ? paths : [])
             .filter(item => typeof item === 'string' && path.isAbsolute(item));
         if (openPaths.length) {
             handleOpenRequest(openPaths, { args: [productName, ...openPaths], cwd: '' },
-                { host, filesInActiveTab: true });
+                { host, filesInTab: onTab || true });
         }
     });
     ipcMain.on('tab-strip-close', (event, id) => {

@@ -879,9 +879,23 @@ async function runScenario() {
 
     await step('open requests: files and folders together, a tab that is starting, a drop on the strip', async () => {
         const os = require('os');
-        const { ipcMain } = require('electron');
         const launch = (args) => app.emit('second-instance', {}, [process.execPath, ...args], os.tmpdir());
-        const drop = (onHost, paths) => ipcMain.emit('tab-strip-drop', { sender: onHost.win.webContents }, paths);
+        // A drag of files from outside the app onto the strip page, as Chromium gets it from the OS. atX: where
+        // on the strip, from 0 (left) to 1 (right).
+        const drop = async (onHost, paths, atX) => {
+            const dbg = onHost.win.webContents.debugger;
+            const [width] = onHost.win.getContentSize();
+            const at = { x: Math.round(width * atX), y: 20 };
+            const data = { items: [], files: paths, dragOperationsMask: 1 };
+            dbg.attach('1.3');
+            try {
+                for (const type of ['dragEnter', 'dragOver', 'drop']) {
+                    await dbg.sendCommand('Input.dispatchDragEvent', { type, ...at, data });
+                }
+            } finally {
+                dbg.detach();
+            }
+        };
         const hostsNow = () => Array.from(new Set(projectTabs.allTabs().map(tab => tab.host)));
         const shows = (tab, name) => js(tab, `brackets.getModule("view/MainViewManager").getAllOpenFiles()
             .some(file => file.fullPath.endsWith(${JSON.stringify(name)}))`).catch(() => false);
@@ -955,14 +969,28 @@ async function runScenario() {
         expect(result.fileWhileMinimized, 'the file did not open while the window was minimized');
         expect(!result.minimized || result.restored, 'the window stayed minimized');
 
-        // dropped on the strip: a file opens in the active tab even if another tab has its project
+        // dropped on the strip beside the tabs: a file opens in the active tab even if another tab has its project
         const inF2 = path.join(dirF, 'dropped-f.txt');
         fs.writeFileSync(inF2, 'dropped');
         projectTabs.activate(host, main);
-        drop(host, [inF2]);
+        await drop(host, [inF2], 0.75);
         result.dropFileInActiveTab = await waitFor(() => shows(main, 'dropped-f.txt'), 20000);
         result.dropFileNotInItsProjectTab = !!tabF && !(await shows(tabF, 'dropped-f.txt'));
         expect(result.dropFileInActiveTab && result.dropFileNotInItsProjectTab, 'a dropped file did not open in the active tab only');
+
+        // dropped on a tab that is not the active one: the file opens in that tab, which becomes the active one
+        const onTab = path.join(SCENARIO_DIR, 'dropped-on-tab.txt');
+        fs.writeFileSync(onTab, 'dropped on a tab');
+        const tabPlaces = await host.win.webContents.executeJavaScript(`Array.from(document.querySelectorAll('.ptab'))
+            .map(tab => ({ id: tab.dataset.id, x: (tab.getBoundingClientRect().left + tab.getBoundingClientRect().right) / 2 / window.innerWidth }))`);
+        const placeOfF = tabF && tabPlaces.find(place => place.id === tabF.label);
+        projectTabs.activate(host, main);
+        if (placeOfF) { await drop(host, [onTab], placeOfF.x); }
+        result.dropOnTab = { opened: !!placeOfF && await waitFor(() => shows(tabF, 'dropped-on-tab.txt'), 20000),
+            isActive: await waitFor(() => host.active === tabF, 5000, true),
+            notInTabActiveBefore: !(await shows(main, 'dropped-on-tab.txt')) };
+        expect(result.dropOnTab.opened && result.dropOnTab.isActive && result.dropOnTab.notInTabActiveBefore,
+            'a file dropped on a tab did not open in that tab');
 
         // dropped on the strip: a folder opens in a new tab of that window, not of the window used last
         const dirH = newProjectDir('open-h');
@@ -975,14 +1003,14 @@ async function runScenario() {
             tabH.host.win.focus();
             await waitFor(() => projectTabs.getLastFocusedHost() === tabH.host, 5000, true);
             const dirI = newProjectDir('open-i');
-            drop(host, [dirI]);
+            await drop(host, [dirI], 0.6);
             await waitFor(() => tabsOf(dirI).length > 0, 30000);
             const tabI = tabsOf(dirI)[0];
             if (tabI) { made.push(tabI); await waitReady(tabI); }
             result.dropFolder = { opened: !!tabI, inWindowOfDrop: !!tabI && tabI.host === host };
             expect(result.dropFolder.inWindowOfDrop, 'a dropped folder did not open in the window it was dropped on');
             // a folder that a tab of the other window has open: that tab is shown, no new tab
-            drop(host, [dirH]);
+            await drop(host, [dirH], 0.6);
             result.dropOpenFolder = { shown: await waitFor(() => projectTabs.getLastFocusedHost() === tabH.host
                 && tabH.host.active === tabH, 5000, true), tabs: tabsOf(dirH).length };
             expect(result.dropOpenFolder.tabs === 1, 'a dropped folder that is open got a second tab');
