@@ -1242,8 +1242,9 @@ async function runScenario() {
                     firstDisplay).workArea;
                 // It must fit in the display: a window that does not is moved when it is made (macOS), which is
                 // not what is checked here.
-                const want = { x: area.x + 90, y: area.y + 70, width: Math.min(1010, area.width - 180),
-                    height: Math.min(730, area.height - 140) };
+                // And not smaller than a window may be (800 x 600): it is made with that size at least.
+                const want = { x: area.x + 90, y: area.y + 40, width: Math.max(800, Math.min(1010, area.width - 180)),
+                    height: Math.max(600, Math.min(730, area.height - 100)) };
                 tab.host.win.setBounds(want);
                 await waitFor(() => tab.host.win.getNormalBounds().width === want.width, 5000, true);
             }
