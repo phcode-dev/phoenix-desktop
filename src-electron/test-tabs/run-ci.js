@@ -54,8 +54,8 @@ const RUNS = [
     { name: 'quit', args: ['--steps=zzz', '--close=quit'], timeoutMs: 5 * MINUTE,
         restored: [{ windows: 2, tabs: 4, setReopen: false }, { windows: 1, tabs: 1, fresh: true }] },
     { name: 'file-quit', args: ['--steps=zzz', '--close=file-quit'], timeoutMs: 5 * MINUTE },
-    // about 2 to 3 minutes when all is well
-    { name: 'full', args: [], timeoutMs: 5 * MINUTE, minSteps: 25 }
+    // 2 to 4 minutes when all is well (the hosted macOS runner is the slow one)
+    { name: 'full', args: [], timeoutMs: 7 * MINUTE, minSteps: 25 }
 ];
 
 function arg(name, fallback) {
