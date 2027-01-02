@@ -570,6 +570,9 @@ async function runScenario() {
         result.after = { phnode: phnodeCount(), tabs: projectTabs.allTabs().length, label: tab.label,
             project: await js(tab, 'brackets.getModule("project/ProjectManager").getProjectRoot().name'), crashed: tab.webContents.isCrashed() };
         // a second crash right after: not loaded again, and the tab closes without its page
+        // ("right after" is 30 seconds, which the load of the project can take on a slow machine: the first
+        // crash is put at now)
+        tab.lastCrashAt = Date.now();
         tab.webContents.forcefullyCrashRenderer();
         await waitFor(() => !tab.hasCloseHandler);
         const notLoadedAgain = await staysAway(() => tab.hasCloseHandler, 4000);
