@@ -45,7 +45,7 @@ jobs:
           echo "source_branch=$source_branch" >> "$GITHUB_OUTPUT"
         shell: bash
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ steps.target.outputs.target_branch }}
 

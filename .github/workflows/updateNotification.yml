@@ -23,7 +23,7 @@ jobs:
         run: |
           echo "$GITHUB_REF repo=${{github.event.repository.full_name}}"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
       - uses: actions/github-script@v7

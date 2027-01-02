@@ -47,7 +47,7 @@ jobs:
       tag: ${{ steps.version.outputs.tag }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: setup node
         uses: actions/setup-node@v4
         with:
@@ -90,7 +90,7 @@ jobs:
     timeout-minutes: 100
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: setup node
         uses: actions/setup-node@v4
         with:
@@ -171,7 +171,7 @@ jobs:
         platform: [ macos-15, macos-15-intel, windows-latest, windows-11-arm ]
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: setup node
         uses: actions/setup-node@v4
         with:
