@@ -40,8 +40,11 @@ const RUNS = [
     { name: 'updater', args: ['--steps=updater'], timeoutMs: 5 * MINUTE },
     { name: 'extension-window', args: ['--steps=zzz', '--close=extension-window'], timeoutMs: 5 * MINUTE },
     { name: 'together', args: ['--steps=zzz', '--close=together'], timeoutMs: 5 * MINUTE },
-    { name: 'one-by-one', args: ['--steps=zzz', '--close=one-by-one'], timeoutMs: 5 * MINUTE },
-    { name: 'quit', args: ['--steps=zzz', '--close=quit'], timeoutMs: 5 * MINUTE },
+    // restored: after the run the app is started again with the same profile. It must open the windows and tabs
+    // that the run left: one window after the windows were closed one by one, both after a quit.
+    { name: 'one-by-one', args: ['--steps=zzz', '--close=one-by-one'], timeoutMs: 5 * MINUTE,
+        restored: { windows: 1, tabs: 3 } },
+    { name: 'quit', args: ['--steps=zzz', '--close=quit'], timeoutMs: 5 * MINUTE, restored: { windows: 2, tabs: 4 } },
     { name: 'file-quit', args: ['--steps=zzz', '--close=file-quit'], timeoutMs: 5 * MINUTE },
     { name: 'full', args: [], timeoutMs: 20 * MINUTE, minSteps: 25 }
 ];
@@ -63,7 +66,7 @@ function killTree(child) {
     }
 }
 
-function launch(run, dir) {
+function launch(run, dir, restored) {
     const projects = ['pa', 'pb'].map(name => {
         const project = path.join(dir, name);
         fs.mkdirSync(project, { recursive: true });
@@ -71,8 +74,11 @@ function launch(run, dir) {
         return project;
     });
     const electron = require(path.join(ELECTRON_DIR, 'node_modules', 'electron'));
-    const args = [SCRIPT, `--data=${path.join(dir, 'data')}`, `--scenario=${path.join(dir, 'out')}`,
-        `--tabs=${projects.join(',')}`, ...run.args];
+    const args = restored
+        ? [SCRIPT, `--data=${path.join(dir, 'data')}`, `--scenario=${path.join(dir, 'out-restored')}`, '--restored',
+            `--expect-windows=${restored.windows}`, `--expect-tabs=${restored.tabs}`]
+        : [SCRIPT, `--data=${path.join(dir, 'data')}`, `--scenario=${path.join(dir, 'out')}`,
+            `--tabs=${projects.join(',')}`, ...run.args];
     if (process.platform === 'linux') {
         // the checks read window ids of X11
         args.unshift('--ozone-platform=x11');
@@ -85,7 +91,7 @@ function launch(run, dir) {
     }
     // All that the app prints goes to log.txt. The lines of the steps are shown here as they come, so that a
     // run can be followed while it goes; the rest (the logs of the shell and of Phoenix) would bury them.
-    const log = fs.openSync(path.join(dir, 'log.txt'), 'w');
+    const log = fs.openSync(path.join(dir, restored ? 'log-restored.txt' : 'log.txt'), 'w');
     let pending = '';
     const onOutput = chunk => {
         fs.writeSync(log, chunk);
@@ -196,6 +202,26 @@ function judge(run, exit, dir) {
     return problems;
 }
 
+/** @returns {string[]} what is wrong with the start that opens the session of the run again, empty if it passed */
+function judgeRestored(exit, dir) {
+    const problems = [];
+    if (exit.timedOut) {
+        problems.push('restored: the app did not quit in time');
+    } else if (exit.error || exit.code !== 0) {
+        problems.push(`restored: the app ended with ${exit.error || `exit code ${exit.code}, signal ${exit.signal}`}`);
+    }
+    try {
+        const results = JSON.parse(fs.readFileSync(path.join(dir, 'out-restored', 'results.json'), 'utf8'));
+        const step = results.steps['session restored'];
+        if (!step || step.ok !== true) {
+            problems.push(`the session was not opened again as expected: ${JSON.stringify(step).slice(0, 900)}`);
+        }
+    } catch (e) {
+        problems.push(`restored: no results.json: ${e.message}`);
+    }
+    return problems;
+}
+
 /**
  * --dev-config: the shell reads config-effective.json, which a build of the app or of the test runner
  * rewrites. These checks need the development one (Phoenix from the sources in ../phoenix/src), so it is put
@@ -243,6 +269,9 @@ async function runAll() {
             const started = Date.now();
             const exit = await launch(run, dir);
             problems = judge(run, exit, dir);
+            if (!problems.length && run.restored) {
+                problems = judgeRestored(await launch(run, dir, run.restored), dir);
+            }
             const seconds = Math.round((Date.now() - started) / 1000);
             console.log(`${problems.length ? 'FAIL' : 'PASS'}  ${run.name}  (attempt ${attempt}, ${seconds} s)`);
             for (const problem of problems) {

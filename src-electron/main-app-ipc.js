@@ -73,6 +73,26 @@ function handleMacOpenFile(filePath, sendSingleInstanceEvent) {
     }, MAC_OPEN_FILES_QUIET_MS);
 }
 
+/** The arguments the app was started with that are no files or folders to open. */
+function getStartupFlags() {
+    return filterCliArgs(process.argv).slice(1).filter(arg => typeof arg === 'string' && arg.startsWith('-'));
+}
+
+/**
+ * The files and folders the app was started with, for a start where the shell opens them and not the first
+ * Phoenix instance (the session of the last run was opened again). Files that macOS asks to open from now
+ * on come as requests.
+ * @return {string[]} absolute paths
+ */
+function takeStartupOpenPaths() {
+    cliArgsRead = true;
+    const openPaths = filterCliArgs(process.argv).slice(1)
+        .filter(arg => typeof arg === 'string' && arg && !arg.startsWith('-'))
+        .map(arg => path.resolve(arg)).filter(fullPath => !!kindOfPath(fullPath));
+    openPaths.push(...startupOpenFiles.splice(0));
+    return openPaths;
+}
+
 // how long no further open-file event must come before the ones that came are handled
 const MAC_OPEN_FILES_QUIET_MS = 150;
 let macOpenFilesHeld = [];
@@ -251,5 +271,7 @@ module.exports = {
     registerAppIpcHandlers,
     terminateAllProcesses,
     filterCliArgs,
-    handleMacOpenFile
+    handleMacOpenFile,
+    getStartupFlags,
+    takeStartupOpenPaths
 };

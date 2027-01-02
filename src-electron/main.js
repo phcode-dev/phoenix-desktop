@@ -13,7 +13,8 @@ process.stderr.write = (chunk, encoding, callback) => {
     return originalStderrWrite(chunk, encoding, callback);
 };
 
-const { registerAppIpcHandlers, terminateAllProcesses, filterCliArgs, handleMacOpenFile } = require('./main-app-ipc');
+const { registerAppIpcHandlers, terminateAllProcesses, filterCliArgs, handleMacOpenFile, getStartupFlags,
+    takeStartupOpenPaths } = require('./main-app-ipc');
 const { registerFsIpcHandlers, getAppDataDir } = require('./main-fs-ipc');
 const {
     registerCredIpcHandlers, portTauriCredentials, hasPendingKeychainCalls, waitForPendingKeychainCalls
@@ -216,10 +217,24 @@ async function portTauriCredentialsBeforeFirstWindow(appDataDir) {
 async function createWindow() {
     // The app window holds project tabs (see project-tabs.js). Phoenix loads in its first tab with the label
     // 'main' (mirrors Tauri's window labeling). The window opens with the restored size and position.
-    const host = projectTabs.createFirstWindow(getWindowOptions());
+    // With a session of the last run, its windows and tabs are opened again.
+    const { host, restored } = projectTabs.createFirstWindow(getWindowOptions(), { flags: getStartupFlags() });
     // Track window state for persistence
     trackWindowState(host.win);
+    if (restored) {
+        // What the app was started with goes where a request to open it goes while the app runs: a folder to
+        // its tab or a new one, a file to the tab of its project or the active one.
+        const openPaths = takeStartupOpenPaths();
+        if (openPaths.length) {
+            projectTabs.handleOpenRequest(openPaths, { args: [process.execPath, ...openPaths], cwd: '' })
+                .catch(err => console.error('Could not open what the app was started with', err));
+        }
+    }
 }
+
+// The app is asked to quit (Cmd+Q, the dock menu, a log out): the session is kept as it is before the windows
+// close one after the other.
+app.on('before-quit', () => projectTabs.keepSessionAsItIs());
 
 let isShuttingDown = false;
 let pendingExitCode = 0;

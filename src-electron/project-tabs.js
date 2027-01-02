@@ -25,6 +25,7 @@ const { DEFAULTS } = require('./window-state');
 const { phoenixLoadURL, productName } = require('./config');
 const shellStrings = require('./shell-strings');
 const { pickWhatToOpen } = require('./open-paths');
+const tabSession = require('./tab-session');
 
 // the height of Google Chrome's tab bar; the same value as --ptab-strip-h in tab-strip/strip.css
 const STRIP_HEIGHT = 41;
@@ -52,6 +53,8 @@ const TAB_STUCK_WAIT_MS = 1000;
 // holds the sequence. Phoenix tells us of a cancel with 'cancel-close'. A Phoenix build that does not, leaves
 // the sequence waiting, so an answer that comes later than this is not taken as part of the window close.
 const WINDOW_CLOSE_ANSWER_MAX_WAIT_MS = 15000;
+// How long a window must keep the focus before its page gets the keyboard (see the focus handler of a window).
+const KEYBOARD_TO_PAGE_DELAY_MS = 100;
 // A tab that was closed leaves the strip at once and finishes its close out of sight (see hideClosingTab).
 // How long it gets for that, before the shell ends it.
 const HIDDEN_CLOSE_MAX_WAIT_MS = 10000;
@@ -156,6 +159,9 @@ class Tab {
         // when its Phoenix was asked to close, while that close is neither done nor cancelled; else 0
         this.closeAskedAt = 0;
         this.forceCloseOffered = false;
+        // A tab of the last session that was not looked at yet: the url that is loaded when it is. Phoenix runs
+        // in the tab only from then on. null for a tab that is loaded.
+        this.lazyUrl = null;
         // true once Phoenix in the tab listens for requests to open files (see sendOpenRequestToTab)
         this.takesOpenRequests = false;
         // requests to open files that came before that
@@ -304,6 +310,8 @@ function refreshAllStrips() {
 }
 
 function sendState(host) {
+    // whatever the strip shows anew may have changed the session too
+    sessionChanged();
     if (host.win.isDestroyed() || !host.stripReady) {
         return;
     }
@@ -348,6 +356,12 @@ function activate(host, tab, keepUpdaterPage) {
         return;
     }
     host.active = tab;
+    if (tab.lazyUrl) {
+        // a tab of the last session that is looked at for the first time
+        const url = tab.lazyUrl;
+        tab.lazyUrl = null;
+        tab.webContents.loadURL(url);
+    }
     for (const other of host.tabs) {
         other.view.setVisible(other === tab);
     }
@@ -467,6 +481,9 @@ function createHost(bounds) {
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
     win.on('resize', () => layout(host));
+    // where the window is belongs to the session
+    win.on('resize', sessionChanged);
+    win.on('move', sessionChanged);
     for (const eventName of ['maximize', 'unmaximize', 'restore', 'show', 'enter-full-screen', 'leave-full-screen']) {
         win.on(eventName, () => layout(host));
     }
@@ -478,14 +495,25 @@ function createHost(bounds) {
     }
     win.on('focus', () => {
         lastFocusedHost = host;
-        // the strip does not keep the keyboard
-        const updaterView = appUpdater().isShownIn(host) && appUpdater().getView();
-        if (updaterView && !updaterView.webContents.isDestroyed()) {
-            updaterView.webContents.focus();
-        } else if (host.active && !host.active.destroyed) {
-            host.active.webContents.focus();
-        }
+        // The strip does not keep the keyboard: it goes to the page that is shown. Not at once: on Linux, giving
+        // a page the keyboard also asks the system to bring its window to the front, and that request lands
+        // later. Two windows that get the focus right after each other (as when a session with two windows
+        // opens) then took it from each other without end, and their pages got no time to run. So only a window
+        // that still has the focus a moment later passes the keyboard on.
+        clearTimeout(host._keyboardToPageTimer);
+        host._keyboardToPageTimer = setTimeout(() => {
+            if (win.isDestroyed() || !win.isFocused()) {
+                return;
+            }
+            const updaterView = appUpdater().isShownIn(host) && appUpdater().getView();
+            if (updaterView && !updaterView.webContents.isDestroyed()) {
+                updaterView.webContents.focus();
+            } else if (host.active && !host.active.destroyed && !host.active.webContents.isDestroyed()) {
+                host.active.webContents.focus();
+            }
+        }, KEYBOARD_TO_PAGE_DELAY_MS);
     });
+    win.on('blur', () => clearTimeout(host._keyboardToPageTimer));
     win.on('close', (event) => {
         if (host.heldForInstall) {
             // it shows the install of the update, and goes away with the app when that is done
@@ -499,11 +527,19 @@ function createHost(bounds) {
         }
         // The window goes away with its last tab. Each tab is asked, so that it can prompt for unsaved changes.
         event.preventDefault();
+        const anotherStays = Array.from(hosts).some(other => other !== host && !other.closingAskedAt &&
+            !other.win.isDestroyed() && other.tabs.length > 0);
+        if (!anotherStays) {
+            // the app ends with this window: what is open now is what the next start opens again
+            keepSessionAsItIs();
+        }
         askNextTabToClose(host);
     });
     win.on('closed', () => {
+        clearTimeout(host._keyboardToPageTimer);
         appUpdater().detachFrom(host);
         hosts.delete(host);
+        sessionChanged();
         if (lastFocusedHost === host) {
             lastFocusedHost = hosts.values().next().value || null;
         }
@@ -515,11 +551,12 @@ function createHost(bounds) {
     return host;
 }
 
-function phoenixUrlForProject(projectPath) {
+function phoenixUrlForProject(projectPath, moreArgs = []) {
     const url = new URL(phoenixLoadURL);
     if (projectPath) {
-        // Phoenix reads this as its command line: [executable, folder to open]
-        url.searchParams.set(CLI_ARGS_QUERY_PARAM, encodeURIComponent(JSON.stringify(['phoenix', projectPath])));
+        // Phoenix reads this as its command line: [executable, folder to open, ...]
+        url.searchParams.set(CLI_ARGS_QUERY_PARAM,
+            encodeURIComponent(JSON.stringify(['phoenix', projectPath, ...moreArgs])));
     }
     return url.href;
 }
@@ -557,6 +594,8 @@ function isPhoenixEditorUrl(url) {
  * @param {string} [options.projectPath] platform path of the folder to open
  * @param {string} [options.label] 'main' for the first tab of the app, else the next free 'phcode-N'
  * @param {boolean} [options.activate=true]
+ * @param {boolean} [options.lazy] do not load Phoenix before the tab is made the active one. It is not made
+ *     the active one here.
  * @return {Tab}
  */
 function addTab(host, options = {}) {
@@ -590,6 +629,11 @@ function addTab(host, options = {}) {
     view.setVisible(false);
     host.win.contentView.addChildView(view);
     layout(host);
+    if (options.lazy) {
+        tab.lazyUrl = url;
+        sendState(host);
+        return tab;
+    }
     view.webContents.loadURL(url);
     if (options.activate !== false || !host.active) {
         activate(host, tab);
@@ -746,7 +790,15 @@ function destroyTab(tab) {
     } else {
         if (host.active === tab) {
             host.active = null;
-            activate(host, host.tabs[Math.min(index, host.tabs.length - 1)], true);
+            // While the window closes, or when it is gone, a tab that was never loaded is not shown: that would
+            // load it.
+            const next = (wasClosingWindow || host.win.isDestroyed()) ? host.tabs.find(candidate => !candidate.lazyUrl)
+                : host.tabs[Math.min(index, host.tabs.length - 1)];
+            if (next) {
+                activate(host, next, true);
+            } else {
+                sendState(host);
+            }
         } else {
             sendState(host);
         }
@@ -941,13 +993,23 @@ function setCloseWaitsForTest(values) {
 }
 
 function askNextTabToClose(host) {
-    // Tabs with unsaved changes first: if the user cancels in the prompt of one, no tab was closed yet.
-    const tab = host.tabs.find(candidate => candidate.hasUnsavedChanges) || host.active || host.tabs[0];
-    if (!tab) {
+    // A tab of the last session that was never looked at has no Phoenix to ask, and is not loaded just to be
+    // closed. Such tabs go last, so that they are still there if the user cancels the close in a prompt.
+    const loaded = host.tabs.filter(candidate => !candidate.lazyUrl);
+    if (!loaded.length) {
+        host.closingAskedAt = 0;
+        for (const notLoaded of Array.from(host.tabs)) {
+            destroyTab(notLoaded);
+        }
         return;
     }
+    // Tabs with unsaved changes first: if the user cancels in the prompt of one, no tab was closed yet.
+    const tab = loaded.find(candidate => candidate.hasUnsavedChanges) ||
+        (host.active && !host.active.lazyUrl ? host.active : loaded[0]);
     // shown, so that its unsaved changes prompt can be seen
-    activate(host, tab);
+    if (host.active !== tab) {
+        activate(host, tab);
+    }
     host.closingAskedAt = Date.now();
     requestCloseTab(tab);
 }
@@ -976,6 +1038,7 @@ async function quitAll(fromHost) {
 
 /** Closes every project window. Each tab is asked, so each one still prompts for its unsaved changes. */
 function closeAllWindows() {
+    keepSessionAsItIs();
     for (const host of Array.from(hosts)) {
         if (!host.win.isDestroyed()) {
             host.win.close();
@@ -985,6 +1048,11 @@ function closeAllWindows() {
 
 function cancelWindowClose(host) {
     host.closingAskedAt = 0;
+    if (sessionIsKept) {
+        // the app does not end after all
+        sessionIsKept = false;
+        sessionChanged();
+    }
 }
 
 /**
@@ -1474,8 +1542,10 @@ function registerStripIpcHandlers() {
         showAllTabsMenu(host, at);
     });
     ipcMain.on('tab-strip-size', (event, width, height) => {
-        const host = stripHost(event);
-        if (!(width > 0 && height > 0)) {
+        // not stripHost(): the page tells its size by itself, which is no sign that the user does something
+        // else in the window
+        const host = hostOfStrip(event.sender);
+        if (!host || !(width > 0 && height > 0)) {
             return;
         }
         host.pageSize = { width, height, zoom: event.sender.getZoomFactor() };
@@ -1497,21 +1567,135 @@ function registerStripIpcHandlers() {
     });
 }
 
+// ---- The session: the windows and tabs that the next start of the app opens again (see tab-session.js) ----
+//
+// It is what is open right now, and is written a moment after each change, so that it is there after a crash
+// too. A window that the user closes while another one stays open leaves the session. When the app ends (its
+// last window is closed, or it is quit with several windows open) the session is kept as it was before the
+// tabs began to close.
+
+const SESSION_SAVE_DELAY_MS = 400;
+let sessionSaveTimer = null;
+// true while the windows close because the app ends: the session is not written then
+let sessionIsKept = false;
+
 /**
- * Creates the first project window of the app with its first tab ('main').
- * @param {Object} windowOptions as returned by getWindowOptions() of window-state.js
- * @return {Host}
+ * @param {boolean} withClosingWindows also the windows that are being closed. Without it they are left out:
+ *     a window that is closed while others stay is not part of the session.
  */
-function createFirstWindow(windowOptions) {
+function sessionNow(withClosingWindows) {
+    const ordered = Array.from(hosts).sort((a, b) => (b === lastFocusedHost) - (a === lastFocusedHost));
+    const windows = [];
+    for (const host of ordered) {
+        if (host.win.isDestroyed() || (host.closingAskedAt && !withClosingWindows)) {
+            continue;
+        }
+        // a tab that has not told its folder yet has nothing to open again
+        const tabs = host.tabs.filter(tab => !tab.destroyed && tab.projectPath);
+        if (!tabs.length) {
+            continue;
+        }
+        windows.push({
+            bounds: host.win.getNormalBounds(),
+            isMaximized: host.win.isMaximized(),
+            active: Math.max(0, tabs.indexOf(host.active)),
+            tabs: tabs.map(tab => tab.projectPath)
+        });
+    }
+    return { windows };
+}
+
+function saveSessionNow(withClosingWindows) {
+    clearTimeout(sessionSaveTimer);
+    sessionSaveTimer = null;
+    const session = sessionNow(withClosingWindows);
+    // With no tab left the app is about to end: the last session that had one stays.
+    if (session.windows.length) {
+        tabSession.save(session);
+    }
+}
+
+/** Something that is part of the session may have changed: it is written soon. */
+function sessionChanged() {
+    if (sessionIsKept || sessionSaveTimer) {
+        return;
+    }
+    sessionSaveTimer = setTimeout(() => {
+        sessionSaveTimer = null;
+        if (!sessionIsKept) {
+            saveSessionNow(false);
+        }
+    }, SESSION_SAVE_DELAY_MS);
+}
+
+/**
+ * The app is about to end: the session is written as it is now, with every window, and not written again
+ * while the tabs close. A close that the user cancels ends this (see cancelWindowClose).
+ */
+function keepSessionAsItIs() {
+    if (sessionIsKept) {
+        return;
+    }
+    saveSessionNow(true);
+    sessionIsKept = true;
+}
+
+/**
+ * Opens the windows and tabs of the last session. In each window only the tab that was the active one loads
+ * Phoenix; the others load it when the user goes to them.
+ * @param {{windows: Object[]}} session from tabSession.load()
+ * @param {string[]} flags arguments of the app that are no files or folders; the first Phoenix instance
+ *     gets them as its command line
+ * @return {Host} the window the user used last
+ */
+function openSession(session, flags) {
+    const { boundsOnADisplay } = require('./window-state');
+    let firstHost = null;
+    for (const savedWindow of session.windows) {
+        const host = createHost(savedWindow.bounds ? boundsOnADisplay(savedWindow.bounds) : undefined);
+        if (savedWindow.isMaximized) {
+            host.win.maximize();
+        }
+        savedWindow.tabs.forEach((projectPath, index) => {
+            const isActive = index === savedWindow.active;
+            const options = { projectPath, lazy: !isActive };
+            if (isActive && !firstHost) {
+                // the first Phoenix instance of the app, as the first tab of a start without a session is
+                options.label = 'main';
+                options.url = phoenixUrlForProject(projectPath, flags);
+            }
+            addTab(host, options);
+        });
+        firstHost = firstHost || host;
+    }
+    firstHost.win.focus();
+    lastFocusedHost = firstHost;
+    return firstHost;
+}
+
+/**
+ * Creates the first project window of the app. With a session of the last run, its windows and tabs are
+ * opened again; else one window with one tab ('main').
+ * @param {Object} windowOptions as returned by getWindowOptions() of window-state.js
+ * @param {Object} [options]
+ * @param {string[]} [options.flags] see openSession
+ * @return {{host: Host, restored: boolean}} restored: the last session was opened again. What the app was
+ *     started with is then not opened by the first tab: the caller hands it to handleOpenRequest.
+ */
+function createFirstWindow(windowOptions, options = {}) {
     // the language of the last run, until Phoenix reports its own
     shellStrings.loadSaved();
+    const session = tabSession.load();
+    if (session) {
+        return { host: openSession(session, options.flags || []), restored: true };
+    }
     const { _wasMaximized, minWidth, minHeight, ...bounds } = windowOptions;
     const host = createHost(bounds);
     if (_wasMaximized) {
         host.win.maximize();
     }
     addTab(host, { label: 'main', url: phoenixLoadURL });
-    return host;
+    return { host, restored: false };
 }
 
 module.exports = {
@@ -1544,6 +1728,7 @@ module.exports = {
     findTabWithProjectOfUrl,
     tabForOpenRequest,
     handleOpenRequest,
+    keepSessionAsItIs,
     openRequestsTakenBy,
     setOpenWaitsForTest,
     quitAll,

@@ -1232,7 +1232,18 @@ async function runScenario() {
             await projectTabs.openProjectInNewWindow(host, dir, false);
             await waitFor(() => projectTabs.findTabWithProject(dir), 60000);
             const tab = projectTabs.findTabWithProject(dir);
-            if (tab) { await waitReady(tab); }
+            if (tab) {
+                await waitReady(tab);
+                // its own size and place, on another display than the first window is on if the machine has two:
+                // the next start must put it there again
+                const { screen } = require('electron');
+                const firstDisplay = screen.getDisplayMatching(host.win.getBounds());
+                const area = (screen.getAllDisplays().find(display => display.id !== firstDisplay.id) ||
+                    firstDisplay).workArea;
+                const want = { x: area.x + 90, y: area.y + 70, width: 1010, height: 730 };
+                tab.host.win.setBounds(want);
+                await waitFor(() => tab.host.win.getNormalBounds().width === want.width, 5000, true);
+            }
             before.tabs = projectTabs.allTabs().length;
             before.hostWindows = new Set(projectTabs.allTabs().map(t => t.host)).size;
         }
@@ -1319,9 +1330,90 @@ async function runScenario() {
     app.exit(3);
 }
 
+/**
+ * --restored: this start of the app follows a run that left windows and tabs open. Checks that they are
+ * open again, and that only the tab that was the active one of each window has loaded Phoenix.
+ * --expect-windows=N --expect-tabs=N: what the run before left.
+ */
+async function runRestoreCheck() {
+    const projectTabs = require('../project-tabs');
+    fs.mkdirSync(SCENARIO_DIR, { recursive: true });
+    const r = {};
+    try {
+        await waitFor(() => projectTabs.allTabs().length > 0);
+        const tabs = projectTabs.allTabs();
+        const hostsNow = Array.from(new Set(tabs.map(tab => tab.host)));
+        r.windows = hostsNow.length;
+        r.tabs = hostsNow.map(host => host.tabs.map(tab => `${tab.label}:${tab.title}${tab.lazyUrl ? ' (not loaded)' : ''}`));
+        r.tabCount = tabs.length;
+        const active = hostsNow.map(host => host.active).filter(Boolean);
+        r.oneActivePerWindow = active.length === hostsNow.length;
+        // only the active tabs have loaded, and each shows the folder of its tab
+        r.loadedOnlyActive = tabs.every(tab => !!tab.lazyUrl === !active.includes(tab));
+        r.notLoadedHaveNoPage = tabs.filter(tab => tab.lazyUrl).every(tab => !tab.webContents.getURL());
+        r.activeReady = [];
+        for (const tab of active) {
+            const readyMs = await waitReady(tab);
+            const inPage = await tab.webContents.executeJavaScript(
+                `brackets.getModule("project/ProjectManager").getProjectRoot().fullPath`, true).catch(() => '');
+            r.activeReady.push({ label: tab.label, readyMs, folderMatches: inPage.replace(/\/$/, '').endsWith(path.basename(tab.projectPath)) });
+        }
+        // each window is where it was, with the size it had, on the same display
+        const { screen } = require('electron');
+        const samePath = (a, b) => path.resolve(a) === path.resolve(b);
+        const displayOf = bounds => screen.getDisplayMatching(bounds).id;
+        r.placed = ((sessionOfLastRun && sessionOfLastRun.windows) || []).map(saved => {
+            const host = hostsNow.find(candidate => samePath(candidate.tabs[0].projectPath, saved.tabs[0]));
+            const now = host && host.win.getNormalBounds();
+            const near = (a, b, by) => Math.abs(a - b) <= by;
+            return { saved: saved.bounds, now, display: now && displayOf(now), displays: screen.getAllDisplays().length,
+                // the window manager may move a window by the size of its frame
+                ok: !!now && near(now.width, saved.bounds.width, 4) && near(now.height, saved.bounds.height, 4) &&
+                    near(now.x, saved.bounds.x, 60) && near(now.y, saved.bounds.y, 60) &&
+                    displayOf(now) === displayOf(saved.bounds) && host.win.isMaximized() === saved.isMaximized };
+        });
+        r.windowsPlaced = r.placed.length === hostsNow.length && r.placed.every(window => window.ok);
+        r.mainIsLoaded = tabs.some(tab => tab.label === 'main' && !tab.lazyUrl);
+        // a tab that is not loaded loads when the user goes to it
+        const lazy = tabs.find(tab => tab.lazyUrl);
+        if (lazy) {
+            const folder = lazy.projectPath;
+            projectTabs.activate(lazy.host, lazy);
+            const readyMs = await waitReady(lazy);
+            const inPage = await lazy.webContents.executeJavaScript(
+                `brackets.getModule("project/ProjectManager").getProjectRoot().fullPath`, true).catch(() => '');
+            r.loadsWhenShown = { label: lazy.label, readyMs, folderMatches: inPage.replace(/\/$/, '').endsWith(path.basename(folder)) };
+        }
+        const expectWindows = Number(arg('expect-windows', '0')), expectTabs = Number(arg('expect-tabs', '0'));
+        r.ok = r.windows === expectWindows && r.tabCount === expectTabs && r.oneActivePerWindow && r.loadedOnlyActive &&
+            r.notLoadedHaveNoPage && r.mainIsLoaded && r.windowsPlaced && r.activeReady.every(tab => tab.readyMs >= 0 && tab.folderMatches) &&
+            (expectTabs === expectWindows || (!!r.loadsWhenShown && r.loadsWhenShown.readyMs >= 0 && r.loadsWhenShown.folderMatches));
+    } catch (err) {
+        r.error = String(err && err.stack || err);
+    }
+    log('session restored:', JSON.stringify(r).slice(0, 1500));
+    fs.writeFileSync(path.join(SCENARIO_DIR, 'results.json'), JSON.stringify({ steps: { 'session restored': r } }, null, 2));
+    app.quit();
+    // reached only if the app does not quit
+    await sleep(25000);
+    app.exit(3);
+}
+
+// the session as the last run left it, read before the shell opens it again and saves its own
+let sessionOfLastRun = null;
+if (process.argv.includes('--restored')) {
+    try {
+        sessionOfLastRun = JSON.parse(fs.readFileSync(require('../tab-session').sessionFilePath(), 'utf8'));
+    } catch (e) {
+        console.error('No session of the last run:', e.message);
+    }
+}
+
 require('../main.js');
 
-if (SCENARIO_DIR) {
+if (process.argv.includes('--restored')) {
+    app.whenReady().then(() => runRestoreCheck().catch(err => { console.error(err); app.exit(4); }));
+} else if (SCENARIO_DIR) {
     app.whenReady().then(() => runScenario().catch(err => { console.error(err); app.exit(4); }));
 } else if (TABS.length) {
     app.whenReady().then(async () => {
