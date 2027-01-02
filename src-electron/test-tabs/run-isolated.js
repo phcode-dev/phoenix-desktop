@@ -877,6 +877,128 @@ async function runScenario() {
         return result;
     });
 
+    await step('open requests: files and folders together, a tab that is starting, a drop on the strip', async () => {
+        const os = require('os');
+        const { ipcMain } = require('electron');
+        const launch = (args) => app.emit('second-instance', {}, [process.execPath, ...args], os.tmpdir());
+        const drop = (onHost, paths) => ipcMain.emit('tab-strip-drop', { sender: onHost.win.webContents }, paths);
+        const hostsNow = () => Array.from(new Set(projectTabs.allTabs().map(tab => tab.host)));
+        const shows = (tab, name) => js(tab, `brackets.getModule("view/MainViewManager").getAllOpenFiles()
+            .some(file => file.fullPath.endsWith(${JSON.stringify(name)}))`).catch(() => false);
+        // Phoenix reports the folder of a tab with a slash at its end
+        const sameDir = (a, b) => !!a && !!b && path.resolve(a) === path.resolve(b);
+        const tabsOf = dir => projectTabs.allTabs().filter(tab => sameDir(tab.projectPath, dir));
+        const made = [];
+        const problems = [];
+        const expect = (isTrue, what) => { if (!isTrue) { problems.push(what); } };
+        const result = { windowsAtStart: hostsNow().length };
+
+        // files and folders in one request: the files open where the user is, the folders are left out
+        const dirF = newProjectDir('open-f'), dirJ = newProjectDir('open-j');
+        const inF = path.join(dirF, 'in-f.txt'), looseF = path.join(SCENARIO_DIR, 'loose-f.txt');
+        fs.writeFileSync(inF, 'in f');
+        fs.writeFileSync(looseF, 'loose f');
+        projectTabs.activate(host, main);
+        launch([dirF, inF, looseF, dirJ]);
+        result.mixedFilesOpen = await waitFor(async () => (await shows(main, 'in-f.txt')) &&
+            (await shows(main, 'loose-f.txt')), 20000);
+        result.mixedFoldersLeftOut = tabsOf(dirF).length + tabsOf(dirJ).length === 0;
+        expect(result.mixedFilesOpen, 'the files of a mixed request did not open in the active tab');
+        expect(result.mixedFoldersLeftOut, 'a folder of a mixed request got a tab');
+
+        // folders only: the first one opens. The same folder asked for again right away gets no second tab.
+        launch([dirF, dirJ]);
+        launch([dirF]);
+        await waitFor(() => tabsOf(dirF).length > 0, 30000);
+        const tabF = tabsOf(dirF)[0];
+        if (tabF) {
+            made.push(tabF);
+            // its Phoenix is still starting: a file for it waits in the shell
+            const heldFile = path.join(dirF, 'held-f.txt');
+            fs.writeFileSync(heldFile, 'held');
+            await projectTabs.handleOpenRequest([heldFile], { args: [process.execPath, heldFile], cwd: '' });
+            result.heldWhileStarting = tabF._openRequestsHeld.length;
+            await waitReady(tabF);
+            result.heldFileOpened = await waitFor(() => shows(tabF, 'held-f.txt'), 20000);
+            result.heldAfter = tabF._openRequestsHeld.length;
+        }
+        result.oneTabForFolder = tabsOf(dirF).length;
+        result.secondFolderLeftOut = tabsOf(dirJ).length === 0;
+        result.folderTabIsActive = await waitFor(() => !!tabF && host.active === tabF, 5000);
+        expect(tabF, 'the folder got no tab');
+        expect(result.heldWhileStarting === 1, 'the file of the starting tab was not held');
+        expect(result.heldFileOpened && result.heldAfter === 0, 'the held file did not open in the new tab');
+        expect(result.oneTabForFolder === 1, 'the folder is open in more than one tab');
+        expect(result.secondFolderLeftOut, 'the second folder of a request got a tab');
+        expect(result.folderTabIsActive, 'the tab of the folder is not the active one');
+
+        // macOS: "Open With" on a selection comes as one open-file event for each item
+        if (process.platform === 'darwin') {
+            const dirK = newProjectDir('open-k'), looseK = path.join(SCENARIO_DIR, 'loose-k.txt');
+            fs.writeFileSync(looseK, 'loose k');
+            projectTabs.activate(host, main);
+            for (const item of [dirK, looseK]) { app.emit('open-file', { preventDefault: () => {} }, item); }
+            result.macSelection = { fileOpened: await waitFor(() => shows(main, 'loose-k.txt'), 20000),
+                folderLeftOut: tabsOf(dirK).length === 0 };
+            expect(result.macSelection.fileOpened && result.macSelection.folderLeftOut,
+                'macOS: a selection of a folder and a file did not open the file only');
+        }
+
+        // a minimized window comes back for a file
+        const looseG = path.join(SCENARIO_DIR, 'loose-g.txt');
+        fs.writeFileSync(looseG, 'loose g');
+        host.win.minimize();
+        result.minimized = await waitFor(() => host.win.isMinimized(), 5000, true);
+        launch([looseG]);
+        result.fileWhileMinimized = await waitFor(() => !!host.active && shows(host.active, 'loose-g.txt'), 20000);
+        result.restored = await waitFor(() => !host.win.isMinimized(), 5000, true);
+        expect(result.fileWhileMinimized, 'the file did not open while the window was minimized');
+        expect(!result.minimized || result.restored, 'the window stayed minimized');
+
+        // dropped on the strip: a file opens in the active tab even if another tab has its project
+        const inF2 = path.join(dirF, 'dropped-f.txt');
+        fs.writeFileSync(inF2, 'dropped');
+        projectTabs.activate(host, main);
+        drop(host, [inF2]);
+        result.dropFileInActiveTab = await waitFor(() => shows(main, 'dropped-f.txt'), 20000);
+        result.dropFileNotInItsProjectTab = !!tabF && !(await shows(tabF, 'dropped-f.txt'));
+        expect(result.dropFileInActiveTab && result.dropFileNotInItsProjectTab, 'a dropped file did not open in the active tab only');
+
+        // dropped on the strip: a folder opens in a new tab of that window, not of the window used last
+        const dirH = newProjectDir('open-h');
+        await projectTabs.openProjectInNewWindow(host, dirH, false);
+        await waitFor(() => tabsOf(dirH).length > 0, 30000);
+        const tabH = tabsOf(dirH)[0];
+        if (tabH) {
+            made.push(tabH);
+            await waitReady(tabH);
+            tabH.host.win.focus();
+            await waitFor(() => projectTabs.getLastFocusedHost() === tabH.host, 5000, true);
+            const dirI = newProjectDir('open-i');
+            drop(host, [dirI]);
+            await waitFor(() => tabsOf(dirI).length > 0, 30000);
+            const tabI = tabsOf(dirI)[0];
+            if (tabI) { made.push(tabI); await waitReady(tabI); }
+            result.dropFolder = { opened: !!tabI, inWindowOfDrop: !!tabI && tabI.host === host };
+            expect(result.dropFolder.inWindowOfDrop, 'a dropped folder did not open in the window it was dropped on');
+            // a folder that a tab of the other window has open: that tab is shown, no new tab
+            drop(host, [dirH]);
+            result.dropOpenFolder = { shown: await waitFor(() => projectTabs.getLastFocusedHost() === tabH.host
+                && tabH.host.active === tabH, 5000, true), tabs: tabsOf(dirH).length };
+            expect(result.dropOpenFolder.tabs === 1, 'a dropped folder that is open got a second tab');
+        } else {
+            problems.push('no second window');
+        }
+
+        made.filter(tab => !tab.destroyed).forEach(tab => projectTabs.destroyTab(tab));
+        await waitFor(() => hostsNow().length === result.windowsAtStart, 10000);
+        projectTabs.activate(host, main);
+        if (problems.length) {
+            throw new Error(`${problems.join('; ')} | ${JSON.stringify(result)}`);
+        }
+        return result;
+    });
+
     await step('the strip follows the zoom of Phoenix', async () => {
         const probe = async () => ({ hostZoom: host.zoom, stripZoom: host.win.webContents.getZoomFactor(),
             tabZoom: host.active.webContents.getZoomFactor(), tabY: host.active.view.getBounds().y,

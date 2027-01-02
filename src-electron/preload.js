@@ -180,7 +180,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     newProjectTab: () => ipcRenderer.invoke('new-project-tab'),
 
     // Single instance event listener (mirrors Tauri's single-instance event)
-    onSingleInstance: (callback) => ipcRenderer.on('single-instance', (_event, payload) => callback(payload)),
+    onSingleInstance: (callback) => {
+        ipcRenderer.on('single-instance', (_event, payload) => callback(payload));
+        // the shell holds the requests for a project tab until its Phoenix listens
+        ipcRenderer.send('single-instance-listening');
+    },
 
     // Drag and drop: get native file path from a dropped File object
     getPathForFile: (file) => webUtils.getPathForFile(file),

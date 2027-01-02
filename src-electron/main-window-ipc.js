@@ -420,6 +420,15 @@ function registerWindowIpcHandlers() {
         return openUrlInWindowsBrowser(url, browser, (urlToOpen) => shell.openExternal(urlToOpen));
     });
 
+    // Phoenix listens for requests to open files (a second start of the app, "Open With")
+    ipcMain.on('single-instance-listening', (event) => {
+        assertTrusted(event);
+        const tab = projectTabs.tabOf(event.sender);
+        if (tab) {
+            projectTabs.openRequestsTakenBy(tab);
+        }
+    });
+
     // Register close handler for current window
     ipcMain.handle('register-close-handler', (event) => {
         assertTrusted(event);

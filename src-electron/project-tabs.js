@@ -24,6 +24,7 @@ const { execFileSync } = require('child_process');
 const { DEFAULTS } = require('./window-state');
 const { phoenixLoadURL, productName } = require('./config');
 const shellStrings = require('./shell-strings');
+const { pickWhatToOpen } = require('./open-paths');
 
 // the height of Google Chrome's tab bar; the same value as --ptab-strip-h in tab-strip/strip.css
 const STRIP_HEIGHT = 41;
@@ -155,6 +156,10 @@ class Tab {
         // when its Phoenix was asked to close, while that close is neither done nor cancelled; else 0
         this.closeAskedAt = 0;
         this.forceCloseOffered = false;
+        // true once Phoenix in the tab listens for requests to open files (see sendOpenRequestToTab)
+        this.takesOpenRequests = false;
+        // requests to open files that came before that
+        this._openRequestsHeld = [];
         this._hiddenCloseTimer = null;
         this._hiddenAtIndex = 0;
         this._closedListeners = [];
@@ -575,6 +580,12 @@ function addTab(host, options = {}) {
     // A view that is gone without us closing it (not expected) must not stay in the strip.
     view.webContents.once('destroyed', () => destroyTab(tab));
     view.webContents.on('render-process-gone', (event, details) => onTabRendererGone(tab, details));
+    // a page that is loaded again listens again only once its Phoenix has started
+    view.webContents.on('did-start-navigation', (details) => {
+        if (details.isMainFrame && !details.isSameDocument) {
+            tab.takesOpenRequests = false;
+        }
+    });
 
     view.setVisible(false);
     host.win.contentView.addChildView(view);
@@ -656,6 +667,8 @@ function onTabRendererGone(tab, details) {
     tab.hasCloseHandler = false;
     tab.hasUnsavedChanges = false;
     tab.closeAskedAt = 0;
+    // requests that were held stay held: they go to the page that is loaded next
+    tab.takesOpenRequests = false;
     const now = Date.now();
     const crashedAgain = tab.lastCrashAt && (now - tab.lastCrashAt) < TAB_CRASH_RELOAD_MIN_GAP_MS;
     tab.lastCrashAt = now;
@@ -1016,6 +1029,167 @@ function tabForOpenRequest(openPaths) {
     return (host && host.active) || allTabs()[0] || null;
 }
 
+// How long a request of the OS to open something waits for the app to have a project window, and for the tabs
+// that are starting to tell which folder they have open.
+const OPEN_REQUEST_MAX_WAIT_MS = 15000;
+const OPEN_REQUEST_POLL_MS = 50;
+
+const openWaits = { maxMs: OPEN_REQUEST_MAX_WAIT_MS };
+
+// The requests are handled one after the other, so that two requests for one folder do not open two tabs.
+let openRequestQueue = Promise.resolve();
+
+function waitUntil(isTrue, maxMs) {
+    return new Promise((resolve) => {
+        const deadline = Date.now() + maxMs;
+        const check = () => {
+            if (isTrue() || Date.now() >= deadline) {
+                resolve();
+                return;
+            }
+            setTimeout(check, OPEN_REQUEST_POLL_MS);
+        };
+        check();
+    });
+}
+
+function hostForOpenRequest() {
+    if (lastFocusedHost && !lastFocusedHost.win.isDestroyed()) {
+        return lastFocusedHost;
+    }
+    for (const host of hosts) {
+        if (!host.win.isDestroyed()) {
+            return host;
+        }
+    }
+    return null;
+}
+
+/**
+ * Sends a request to open files to Phoenix in the tab. A tab that is still starting gets it when its Phoenix
+ * listens (see openRequestsTakenBy).
+ * @param {Tab} tab
+ * @param {Object} payload of the 'single-instance' event: args, cwd
+ */
+function sendOpenRequestToTab(tab, payload) {
+    if (tab.destroyed || tab.webContents.isDestroyed()) {
+        return;
+    }
+    // targeted: this Phoenix instance is the one to act on it, see tabForOpenRequest
+    const targeted = { ...payload, targeted: true };
+    if (!tab.takesOpenRequests) {
+        tab._openRequestsHeld.push(targeted);
+        return;
+    }
+    tab.webContents.send('single-instance', targeted);
+}
+
+/**
+ * Phoenix in the tab listens for requests to open files from now on. It does so once its project is loaded.
+ * @param {Tab} tab
+ */
+function openRequestsTakenBy(tab) {
+    tab.takesOpenRequests = true;
+    const held = tab._openRequestsHeld;
+    tab._openRequestsHeld = [];
+    for (const payload of held) {
+        if (!tab.webContents.isDestroyed()) {
+            tab.webContents.send('single-instance', payload);
+        }
+    }
+}
+
+async function routeOpenRequest(openPaths, payload, options = {}) {
+    // a drop on the tab strip of a window stays in that window
+    const ownHost = () => (options.host && !options.host.win.isDestroyed() ? options.host : hostForOpenRequest());
+    // A request can come while the app starts: there is no project window yet then.
+    await waitUntil(() => !!hostForOpenRequest(), openWaits.maxMs);
+    if (!hostForOpenRequest()) {
+        return;
+    }
+    // files and folders mixed: only the files open. Folders only: the first one.
+    const { files, folder } = pickWhatToOpen(openPaths);
+    if (!folder && !files.length) {
+        // The app was started again without anything to open, or with what does not exist. Phoenix in the
+        // tab the user used last decides: it opens one more tab.
+        const target = options.host ? null : tabForOpenRequest([]);
+        if (target && target.takesOpenRequests) {
+            sendOpenRequestToTab(target, payload);
+        } else if (target) {
+            // the app is still starting: one more start of it only shows the window
+            focusTab(target);
+        }
+        return;
+    }
+    if (folder) {
+        // A tab that is starting has not told its folder yet. Not waiting would open the folder a second time.
+        await waitUntil(() => !allTabs().some(tab => !tab.projectPath && !tab.takesOpenRequests), openWaits.maxMs);
+        const host = ownHost();
+        if (!host) {
+            return;
+        }
+        // shows the tab that has the folder open, else opens it in a new tab. Never in place of another project.
+        const tab = await openProjectInTab(host, folder);
+        if (tab && !tab.destroyed) {
+            focusTab(tab);
+        }
+        return;
+    }
+
+    // the tab of the file that was named first is the one the user sees in the end
+    let tabToShow = null;
+    const filesOfTab = new Map();
+    for (const file of files) {
+        const inActiveTab = options.filesInActiveTab && ownHost();
+        const tab = inActiveTab ? inActiveTab.active : tabForOpenRequest([file]);
+        if (!tab) {
+            continue;
+        }
+        if (!filesOfTab.has(tab)) {
+            filesOfTab.set(tab, []);
+        }
+        filesOfTab.get(tab).push(file);
+        if (!tabToShow) {
+            tabToShow = tab;
+        }
+    }
+    const executable = (payload && payload.args && payload.args[0]) || productName;
+    for (const [tab, tabFiles] of filesOfTab) {
+        sendOpenRequestToTab(tab, { args: [executable, ...tabFiles], cwd: '' });
+    }
+    if (tabToShow && !tabToShow.destroyed) {
+        focusTab(tabToShow);
+    }
+}
+
+/**
+ * A request of the OS to open files or folders: a second start of the app with arguments, "Open With", a file
+ * dropped on the dock icon. The shell decides where each of them opens and brings that tab to the front.
+ * - files and folders mixed: only the files open. Folders only: the first one (see open-paths.js).
+ * - a folder: the tab that has it open, in whichever window; else a new tab in the window the user used last.
+ *   It never takes the place of the project of another tab.
+ * - a file: the tab whose project holds it; else the active tab of the window the user used last.
+ * - nothing that exists: Phoenix in the tab the user used last gets the request as it is.
+ * @param {string[]} openPaths absolute paths, may be empty
+ * @param {Object} payload of the 'single-instance' event: args, cwd
+ * @param {Object} [options]
+ * @param {Host} [options.host] the window that new tabs open in. Default: the window the user used last.
+ * @param {boolean} [options.filesInActiveTab] files open in the active tab of that window, whichever project
+ *     holds them. For files dropped on the tab strip.
+ * @return {Promise} resolves when the request is handled
+ */
+function handleOpenRequest(openPaths, payload, options) {
+    openRequestQueue = openRequestQueue
+        .then(() => routeOpenRequest(openPaths, payload, options))
+        .catch(err => console.error('Could not handle the request to open', openPaths, err));
+    return openRequestQueue;
+}
+
+function setOpenWaitsForTest(values) {
+    openWaits.maxMs = OPEN_REQUEST_MAX_WAIT_MS;
+    Object.assign(openWaits, values);
+}
+
 function findTabWithProjectOfUrl(url) {
     const projectPath = projectPathFromPhoenixUrl(url);
     return projectPath ? findTabWithProject(projectPath) : null;
@@ -1223,6 +1397,17 @@ function registerStripIpcHandlers() {
         }
         refocusActiveTab(host);
     });
+    // Files and folders dropped on the strip: a folder opens in a new tab of this window (or its tab is shown),
+    // a file opens in the tab that is active in this window.
+    ipcMain.on('tab-strip-drop', (event, paths) => {
+        const host = stripHost(event);
+        const openPaths = (Array.isArray(paths) ? paths : [])
+            .filter(item => typeof item === 'string' && path.isAbsolute(item));
+        if (openPaths.length) {
+            handleOpenRequest(openPaths, { args: [productName, ...openPaths], cwd: '' },
+                { host, filesInActiveTab: true });
+        }
+    });
     ipcMain.on('tab-strip-close', (event, id) => {
         const host = stripHost(event);
         const tab = stripTab(host, id);
@@ -1349,6 +1534,9 @@ module.exports = {
     findTabWithProject,
     findTabWithProjectOfUrl,
     tabForOpenRequest,
+    handleOpenRequest,
+    openRequestsTakenBy,
+    setOpenWaitsForTest,
     quitAll,
     closeAllWindows,
     layout,

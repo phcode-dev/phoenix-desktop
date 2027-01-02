@@ -12,6 +12,7 @@ const readline = require('readline');
 const path = require('path');
 const { productName } = require('./config');
 const { assertTrusted } = require('./ipc-security');
+const { kindOfPath, pickWhatToOpen } = require('./open-paths');
 
 let processInstanceId = 0;
 
@@ -56,12 +57,43 @@ function handleMacOpenFile(filePath, sendSingleInstanceEvent) {
         startupOpenFiles.push(filePath);
         return;
     }
-    // The first entry stands for the executable, as in an argument list. Phoenix ignores it.
-    // "macOSEvent" is what the Tauri shell sent for these events.
-    sendSingleInstanceEvent({
-        args: ["macOSEvent", filePath],
-        cwd: ""
-    });
+    // "Open With" on several files and folders comes as one event for each. They are handled as one request,
+    // so that the rule for files and folders that come together holds (see open-paths.js).
+    macOpenFilesHeld.push(filePath);
+    clearTimeout(macOpenFilesTimer);
+    macOpenFilesTimer = setTimeout(() => {
+        const paths = macOpenFilesHeld;
+        macOpenFilesHeld = [];
+        // The first entry stands for the executable, as in an argument list. Phoenix ignores it.
+        // "macOSEvent" is what the Tauri shell sent for these events.
+        sendSingleInstanceEvent({
+            args: ["macOSEvent", ...paths],
+            cwd: ""
+        });
+    }, MAC_OPEN_FILES_QUIET_MS);
+}
+
+// how long no further open-file event must come before the ones that came are handled
+const MAC_OPEN_FILES_QUIET_MS = 150;
+let macOpenFilesHeld = [];
+let macOpenFilesTimer = null;
+
+/**
+ * The arguments the first Phoenix instance opens at the start of the app. Of the files and folders in them
+ * only what pickWhatToOpen() picks is left; every other argument stays as it is.
+ * @param {string[]} args the first one is the executable
+ * @return {string[]}
+ */
+function narrowStartupArgs(args) {
+    const isOpenPath = (arg, index) => index > 0 && typeof arg === 'string' && arg && !arg.startsWith('-') &&
+        !!kindOfPath(path.resolve(arg));
+    const resolved = args.filter(isOpenPath).map(arg => path.resolve(arg));
+    if (resolved.length < 2) {
+        return args;
+    }
+    const { files, folder } = pickWhatToOpen(resolved);
+    const kept = folder ? [folder] : files;
+    return args.filter((arg, index) => !isOpenPath(arg, index) || kept.includes(path.resolve(arg)));
 }
 
 // Map of instanceId -> { process, terminated }
@@ -199,7 +231,7 @@ function registerAppIpcHandlers() {
     ipcMain.handle('get-cli-args', (event) => {
         assertTrusted(event);
         cliArgsRead = true;
-        return [...filterCliArgs(process.argv), ...startupOpenFiles];
+        return narrowStartupArgs([...filterCliArgs(process.argv), ...startupOpenFiles]);
     });
 
     // App path (repo root when running from source)

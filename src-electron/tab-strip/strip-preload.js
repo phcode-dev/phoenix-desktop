@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 /**
  * The calls of the tab strip page (strip.html), the page of a project window. See ../project-tabs.js.
@@ -13,6 +13,13 @@ contextBridge.exposeInMainWorld('tabStrip', {
     add: () => ipcRenderer.send('tab-strip-add'),
     // the updater chip. action: 'open' shows the updater page in this window, 'close' hides it
     updater: (action) => ipcRenderer.send('tab-strip-updater', action),
+    // files and folders dropped on the strip, as File objects of the drop event
+    dropFiles: (files) => {
+        const paths = Array.from(files || []).map(file => webUtils.getPathForFile(file)).filter(Boolean);
+        if (paths.length) {
+            ipcRenderer.send('tab-strip-drop', paths);
+        }
+    },
     reorder: (ids) => ipcRenderer.send('tab-strip-reorder', ids),
     showContextMenu: (id) => ipcRenderer.send('tab-strip-context-menu', id),
     // position: { x, y } in the page, where the menu opens
