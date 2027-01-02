@@ -159,6 +159,8 @@ class Tab {
         // one of AI_STATUSES, and one of AI_RESULTS or '', see setAiStatus
         this.aiStatus = '';
         this.aiResult = '';
+        // true once the user agreed that a close stops what its AI is doing
+        this.aiStopConfirmed = false;
         this.destroyed = false;
         // true from when the tab left the strip until its Phoenix has finished its close (see hideClosingTab)
         this.closingHidden = false;
@@ -332,6 +334,10 @@ function isInFront(tab) {
  */
 function setAiStatus(tab, status, result) {
     if (AI_STATUSES.includes(status)) {
+        if (tab.aiStatus !== status) {
+            // what the user agreed to stop is not what runs now
+            tab.aiStopConfirmed = false;
+        }
         tab.aiStatus = status;
     }
     if (AI_RESULTS.includes(result) && !isInFront(tab)) {
@@ -608,6 +614,23 @@ function createHost(bounds) {
         }
         // The window goes away with its last tab. Each tab is asked, so that it can prompt for unsaved changes.
         event.preventDefault();
+        if (!host.closingAskedAt && tabsWithBusyAi(host.tabs).length) {
+            // An AI is at work in some tabs: the user is asked first, once for the window. "Yes" closes the
+            // window again, and this time there is nothing left to ask.
+            if (!host.askingToStopAi) {
+                host.askingToStopAi = true;
+                confirmStopOfAi(win, host.tabs).then(agreed => {
+                    host.askingToStopAi = false;
+                    if (agreed && !win.isDestroyed()) {
+                        win.close();
+                    }
+                }).catch(err => {
+                    host.askingToStopAi = false;
+                    console.error('Error asking to stop the AI of the tabs of a window:', err);
+                });
+            }
+            return;
+        }
         const anotherStays = Array.from(hosts).some(other => other !== host && !other.closingAskedAt &&
             !other.win.isDestroyed() && other.tabs.length > 0);
         if (!anotherStays) {
@@ -899,8 +922,74 @@ function destroyTab(tab) {
  * Closes a tab the way a window is closed: Phoenix is asked first if it registered a close handler, and it
  * answers with allow-close (or quits the app if it is the last instance).
  */
+// The tabs whose AI a close would stop, and for which the user has not agreed to that yet: its turn runs, or
+// it waits for an answer of the user.
+function tabsWithBusyAi(tabs) {
+    return tabs.filter(tab => tab.aiStatus && !tab.aiStopConfirmed && !tab.destroyed && !tab.closingHidden);
+}
+
+/**
+ * Asks the user, once for all the tabs given, if the AI that is at work in them may be stopped by a close.
+ * @param {Electron.BrowserWindow} win the window that shows the question
+ * @param {Tab[]} tabs the tabs that are about to close
+ * @return {Promise<boolean>} false if the user said no. true also if no AI is at work in the tabs.
+ */
+async function confirmStopOfAi(win, tabs) {
+    const busy = tabsWithBusyAi(tabs);
+    if (!busy.length) {
+        return true;
+    }
+    const answer = await dialog.showMessageBox(win, {
+        type: 'question', title: productName,
+        message: busy.length === 1 ? STRINGS.AI_STOP_TITLE.replace('{0}', busy[0].title)
+            : STRINGS.AI_STOP_TITLE_MANY.replace('{0}', busy.length),
+        detail: STRINGS.AI_STOP_MESSAGE,
+        buttons: [STRINGS.CANCEL, STRINGS.AI_STOP_CONFIRM], defaultId: 0, cancelId: 0
+    });
+    if (answer.response !== 1) {
+        return false;
+    }
+    for (const tab of busy) {
+        tab.aiStopConfirmed = true;
+    }
+    return true;
+}
+
+/**
+ * Closes tabs of a window as the user asked. If an AI is at work in some of them the user is asked first,
+ * once for all of them; "Cancel" closes none.
+ * @param {Host} host
+ * @param {Tab[]} tabs
+ * @param {Object} [options] as for requestCloseTab
+ */
+function closeTabs(host, tabs, options) {
+    if (!tabsWithBusyAi(tabs).length) {
+        tabs.forEach(tab => requestCloseTab(tab, options));
+        return;
+    }
+    if (host.askingToStopAi) {
+        // the question is on screen
+        return;
+    }
+    host.askingToStopAi = true;
+    confirmStopOfAi(host.win, tabs).then(agreed => {
+        host.askingToStopAi = false;
+        if (agreed) {
+            tabs.forEach(tab => requestCloseTab(tab, options));
+        }
+    }).catch(err => {
+        host.askingToStopAi = false;
+        console.error('Error asking to stop the AI of a tab:', err);
+    });
+}
+
 function requestCloseTab(tab, options) {
     if (tab.destroyed || tab.closingHidden) {
+        return;
+    }
+    if (tab.host && !tab.host.closingAskedAt && tabsWithBusyAi([tab]).length) {
+        // its AI is at work: the user is asked first. A window that closes has asked for all its tabs.
+        closeTabs(tab.host, [tab], options);
         return;
     }
     if (tab.hasCloseHandler && !tab.webContents.isDestroyed() && !tab.webContents.isCrashed()) {
@@ -1103,6 +1192,10 @@ function askNextTabToClose(host) {
  * @return {Promise<boolean>} false if the user said no
  */
 async function quitAll(fromHost) {
+    // one question for the AI at work in any tab of any window, not one for each window
+    if (!(await confirmStopOfAi(fromHost.win, allTabs()))) {
+        return false;
+    }
     const count = allTabs().length;
     if (count > 1) {
         const answer = await dialog.showMessageBox(fromHost.win, {
@@ -1499,10 +1592,10 @@ function showTabContextMenu(host, tab) {
     const toRight = host.tabs.slice(index + 1);
     Menu.buildFromTemplate([
         { label: STRINGS.CLOSE_TAB, click: () => requestCloseTab(tab) },
-        { label: STRINGS.CLOSE_OTHER_TABS, enabled: others.length > 0, click: () => others.forEach(requestCloseTab) },
+        { label: STRINGS.CLOSE_OTHER_TABS, enabled: others.length > 0, click: () => closeTabs(host, others) },
         {
             label: STRINGS.CLOSE_TABS_TO_RIGHT, enabled: toRight.length > 0,
-            click: () => toRight.forEach(requestCloseTab)
+            click: () => closeTabs(host, toRight)
         },
         // the last resort, for a tab that does not answer: no question to its page
         { label: STRINGS.FORCE_CLOSE_TAB, click: () => forceCloseTab(tab) },

@@ -1119,6 +1119,48 @@ async function runScenario() {
         return { focused, tooltip: seen[0] };
     });
 
+    await step('close of a tab whose AI works: the user is asked first', async () => {
+        const shown = host.active;
+        const tab = await projectTabs.openProjectInTab(host, newProjectDir('ai-at-work'));
+        if (!tab) { throw new Error('could not open a tab'); }
+        await waitReady(tab);
+        projectTabs.activate(host, shown);
+        const { dialog } = require('electron');
+        const realShow = dialog.showMessageBox;
+        const asked = [];
+        let answer = 0;
+        dialog.showMessageBox = async (win, options) => { asked.push(options.message); return { response: answer }; };
+        const gone = () => tab.destroyed || tab.closingHidden;
+        const result = {};
+        try {
+            const tabsBefore = projectTabs.allTabs().length;
+            projectTabs.setAiStatus(tab, 'working');
+            // "Cancel": the tab stays, and is asked about again at the next close
+            projectTabs.requestCloseTab(tab);
+            await awaitsFor(() => asked.length === 1, 'the question before the close', 5000);
+            result.cancel = { asked: asked.slice(), kept: await staysAway(gone, 500) };
+            if (!result.cancel.kept) { throw new Error('the tab closed though the user said no'); }
+            // a window that closes asks once for its tabs; "Cancel" closes none of them
+            host.win.close();
+            await awaitsFor(() => asked.length === 2, 'the question before the window closes', 5000);
+            result.windowCancel = { kept: await staysAway(() => gone() || host.closingAskedAt, 500),
+                tabs: projectTabs.allTabs().length };
+            if (!result.windowCancel.kept || result.windowCancel.tabs !== tabsBefore) {
+                throw new Error('the window went on closing though the user said no');
+            }
+            // "Stop and Close": the tab goes
+            answer = 1;
+            projectTabs.requestCloseTab(tab);
+            await awaitsFor(gone, 'the tab to close once the user agreed', 15000);
+            result.confirm = { asked: asked.length, gone: true };
+            if (asked.length !== 3) { throw new Error('asked ' + asked.length + ' times, 3 expected'); }
+        } finally {
+            dialog.showMessageBox = realShow;
+        }
+        await awaitsFor(() => tab.destroyed, 'the closed tab to end', 20000);
+        return result;
+    });
+
     await step('full screen keeps the strip', async () => {
         const fills = () => { const b = host.active.view.getBounds(), c = host.win.getContentSize();
             return Math.abs(b.width - c[0]) <= 2 && Math.abs(b.y + b.height - c[1]) <= 2; };

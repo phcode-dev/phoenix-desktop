@@ -1,4 +1,8 @@
 {
+  "AI_STOP_CONFIRM": "Stop and Close",
+  "AI_STOP_MESSAGE": "Closing will stop what the AI is doing.",
+  "AI_STOP_TITLE": "AI is still working in \"{0}\"",
+  "AI_STOP_TITLE_MANY": "AI is still working in {0} tabs",
   "ALL_TABS": "All Tabs",
   "CANCEL": "Cancel",
   "CLOSE_OTHER_TABS": "Close Other Tabs",
