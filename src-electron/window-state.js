@@ -142,6 +142,27 @@ function getWindowOptions() {
 }
 
 /**
+ * The place for a window that is opened again at its saved bounds: as saved if that is on a display that is
+ * connected, else centred on the nearest one. The size is at least the smallest one a window may have.
+ * @param {{x: number, y: number, width: number, height: number}} saved
+ * @return {{x: number, y: number, width: number, height: number}}
+ */
+function boundsOnADisplay(saved) {
+    const bounds = {
+        x: saved.x,
+        y: saved.y,
+        width: Math.max(saved.width || DEFAULTS.width, DEFAULTS.minWidth),
+        height: Math.max(saved.height || DEFAULTS.height, DEFAULTS.minHeight)
+    };
+    if (!isVisibleOnAnyDisplay(bounds)) {
+        const { x, y, width, height } = getNearestDisplay(saved.x, saved.y).workArea;
+        bounds.x = x + Math.round((width - bounds.width) / 2);
+        bounds.y = y + Math.round((height - bounds.height) / 2);
+    }
+    return bounds;
+}
+
+/**
  * Track window state and save on close.
  * Call this after creating the BrowserWindow.
  */
@@ -163,5 +184,6 @@ function trackWindowState(win) {
 module.exports = {
     DEFAULTS,
     getWindowOptions,
+    boundsOnADisplay,
     trackWindowState
 };
