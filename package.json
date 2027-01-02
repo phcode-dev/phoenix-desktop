@@ -32,7 +32,7 @@
         "getPackageVersion": "node ./src-build/getVersion.js"
     },
     "devDependencies": {
-        "adm-zip": "0.5.16",
+        "adm-zip": "0.6.1",
         "chalk": "^5.3.0",
         "chokidar-cli": "^3.0.0",
         "execa": "^9.0.0",
