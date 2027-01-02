@@ -87,7 +87,7 @@ let macOpenFilesTimer = null;
 function narrowStartupArgs(args) {
     const isOpenPath = (arg, index) => index > 0 && typeof arg === 'string' && arg && !arg.startsWith('-') &&
         !!kindOfPath(path.resolve(arg));
-    const resolved = args.filter(isOpenPath).map(arg => path.resolve(arg));
+    const resolved = args.filter((arg, index) => isOpenPath(arg, index)).map(arg => path.resolve(arg));
     if (resolved.length < 2) {
         return args;
     }

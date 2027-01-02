@@ -428,7 +428,8 @@ function sendSingleInstanceEventToWindows(payload) {
     const args = (payload && payload.args) || [];
     const openPaths = args.slice(1).filter(arg => typeof arg === 'string' && arg && !arg.startsWith('-'))
         .map(arg => path.resolve((payload && payload.cwd) || process.cwd(), arg));
-    projectTabs.handleOpenRequest(openPaths, payload);
+    projectTabs.handleOpenRequest(openPaths, payload)
+        .catch(err => console.error('Could not handle the request to open', err));
 }
 
 // macOS: Finder "Open With", a double click on a file of ours, or a file dropped on the dock icon.

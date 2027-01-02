@@ -1413,7 +1413,8 @@ function registerStripIpcHandlers() {
             .filter(item => typeof item === 'string' && path.isAbsolute(item));
         if (openPaths.length) {
             handleOpenRequest(openPaths, { args: [productName, ...openPaths], cwd: '' },
-                { host, filesInTab: onTab || true });
+                { host, filesInTab: onTab || true })
+                .catch(err => console.error('Could not open what was dropped on the tab strip', err));
         }
     });
     ipcMain.on('tab-strip-close', (event, id) => {
