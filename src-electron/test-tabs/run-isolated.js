@@ -1240,7 +1240,10 @@ async function runScenario() {
                 const firstDisplay = screen.getDisplayMatching(host.win.getBounds());
                 const area = (screen.getAllDisplays().find(display => display.id !== firstDisplay.id) ||
                     firstDisplay).workArea;
-                const want = { x: area.x + 90, y: area.y + 70, width: 1010, height: 730 };
+                // It must fit in the display: a window that does not is moved when it is made (macOS), which is
+                // not what is checked here.
+                const want = { x: area.x + 90, y: area.y + 70, width: Math.min(1010, area.width - 180),
+                    height: Math.min(730, area.height - 140) };
                 tab.host.win.setBounds(want);
                 await waitFor(() => tab.host.win.getNormalBounds().width === want.width, 5000, true);
             }
@@ -1258,6 +1261,8 @@ async function runScenario() {
                     save();
                 }
             });
+            // the step that waits for the updater page may not have run (--steps)
+            await waitFor(async () => !!(await updaterJs('!!window.updaterTest').catch(() => false)), 60000);
             await updaterJs(`window.updaterTest.setPlatformInstall(async () => {
                 document.title = 'UPDATE_INSTALL_START'; await new Promise(r => setTimeout(r, 1500));
                 document.title = 'UPDATE_INSTALL_END'; });

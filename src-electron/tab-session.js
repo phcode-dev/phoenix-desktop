@@ -93,8 +93,9 @@ function setReopenWanted(wanted) {
  *     opens this one, and not the project Phoenix had open last.
  */
 function setDefaultProject(folder) {
-    if (defaultProject !== (folder || null)) {
-        defaultProject = folder || null;
+    const value = (typeof folder === 'string' && path.isAbsolute(folder)) ? folder : null;
+    if (defaultProject !== value) {
+        defaultProject = value;
         write();
     }
 }
@@ -126,8 +127,10 @@ function load() {
         lastWindows = saved.windows;
         defaultProject = (typeof saved.defaultProject === 'string' && saved.defaultProject) || null;
     }
+    // as the last run wrote it, like the folders of the tabs
+    const defaultOfLastRun = valid && typeof saved.defaultProject === 'string' ? saved.defaultProject : null;
     return { session: valid ? windowsToOpen(saved) : null, endedUnexpectedly: valid && saved.running === true,
-        reopenWanted, defaultProject: defaultProject && isFolder(defaultProject) ? defaultProject : null };
+        reopenWanted, defaultProject: defaultOfLastRun && isFolder(defaultOfLastRun) ? defaultOfLastRun : null };
 }
 
 /**
