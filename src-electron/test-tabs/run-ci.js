@@ -42,9 +42,17 @@ const RUNS = [
     { name: 'together', args: ['--steps=zzz', '--close=together'], timeoutMs: 5 * MINUTE },
     // restored: after the run the app is started again with the same profile. It must open the windows and tabs
     // that the run left: one window after the windows were closed one by one, both after a quit.
+    // one-by-one: the starts after the first follow a run that ended without a quit (crash: true ends a start
+    // that way), so the user is asked before the session is opened again, and can start fresh.
+    // quit: with the setting to open the session again turned off (setReopen), the next start is a fresh one.
     { name: 'one-by-one', args: ['--steps=zzz', '--close=one-by-one'], timeoutMs: 5 * MINUTE,
-        restored: { windows: 1, tabs: 3 } },
-    { name: 'quit', args: ['--steps=zzz', '--close=quit'], timeoutMs: 5 * MINUTE, restored: { windows: 2, tabs: 4 } },
+        restored: [
+            { windows: 1, tabs: 3, crash: true },
+            { windows: 1, tabs: 3, asked: true, answer: 'reopen', crash: true },
+            { windows: 1, tabs: 1, fresh: true, asked: true, answer: 'fresh' }
+        ] },
+    { name: 'quit', args: ['--steps=zzz', '--close=quit'], timeoutMs: 5 * MINUTE,
+        restored: [{ windows: 2, tabs: 4, setReopen: false }, { windows: 1, tabs: 1, fresh: true }] },
     { name: 'file-quit', args: ['--steps=zzz', '--close=file-quit'], timeoutMs: 5 * MINUTE },
     { name: 'full', args: [], timeoutMs: 20 * MINUTE, minSteps: 25 }
 ];
@@ -66,7 +74,8 @@ function killTree(child) {
     }
 }
 
-function launch(run, dir, restored) {
+function launch(run, dir, restored, restoredIndex) {
+    const outRestored = path.join(dir, `out-restored-${restoredIndex}`);
     const projects = ['pa', 'pb'].map(name => {
         const project = path.join(dir, name);
         fs.mkdirSync(project, { recursive: true });
@@ -75,8 +84,11 @@ function launch(run, dir, restored) {
     });
     const electron = require(path.join(ELECTRON_DIR, 'node_modules', 'electron'));
     const args = restored
-        ? [SCRIPT, `--data=${path.join(dir, 'data')}`, `--scenario=${path.join(dir, 'out-restored')}`, '--restored',
-            `--expect-windows=${restored.windows}`, `--expect-tabs=${restored.tabs}`]
+        ? [SCRIPT, `--data=${path.join(dir, 'data')}`, `--scenario=${outRestored}`, '--restored',
+            `--expect-windows=${restored.windows}`, `--expect-tabs=${restored.tabs}`,
+            `--expect-asked=${!!restored.asked}`, `--reopen-answer=${restored.answer || 'reopen'}`,
+            ...(restored.fresh ? ['--expect-fresh'] : []), ...(restored.crash ? ['--end=crash'] : []),
+            ...(typeof restored.setReopen === 'boolean' ? [`--set-reopen=${restored.setReopen}`] : [])]
         : [SCRIPT, `--data=${path.join(dir, 'data')}`, `--scenario=${path.join(dir, 'out')}`,
             `--tabs=${projects.join(',')}`, ...run.args];
     if (process.platform === 'linux') {
@@ -91,7 +103,7 @@ function launch(run, dir, restored) {
     }
     // All that the app prints goes to log.txt. The lines of the steps are shown here as they come, so that a
     // run can be followed while it goes; the rest (the logs of the shell and of Phoenix) would bury them.
-    const log = fs.openSync(path.join(dir, restored ? 'log-restored.txt' : 'log.txt'), 'w');
+    const log = fs.openSync(path.join(dir, restored ? `log-restored-${restoredIndex}.txt` : 'log.txt'), 'w');
     let pending = '';
     const onOutput = chunk => {
         fs.writeSync(log, chunk);
@@ -203,18 +215,21 @@ function judge(run, exit, dir) {
 }
 
 /** @returns {string[]} what is wrong with the start that opens the session of the run again, empty if it passed */
-function judgeRestored(exit, dir) {
+function judgeRestored(exit, dir, restored, restoredIndex) {
     const problems = [];
+    // a start that ends as a crash does is killed: no exit code
+    const endedAsAsked = restored.crash ? (exit.code !== 0 || !!exit.signal) : exit.code === 0;
     if (exit.timedOut) {
         problems.push('restored: the app did not quit in time');
-    } else if (exit.error || exit.code !== 0) {
+    } else if (exit.error || !endedAsAsked) {
         problems.push(`restored: the app ended with ${exit.error || `exit code ${exit.code}, signal ${exit.signal}`}`);
     }
     try {
-        const results = JSON.parse(fs.readFileSync(path.join(dir, 'out-restored', 'results.json'), 'utf8'));
+        const results = JSON.parse(fs.readFileSync(path.join(dir, `out-restored-${restoredIndex}`, 'results.json'), 'utf8'));
         const step = results.steps['session restored'];
         if (!step || step.ok !== true) {
-            problems.push(`the session was not opened again as expected: ${JSON.stringify(step).slice(0, 900)}`);
+            problems.push(`start ${restoredIndex + 1} after the run did not open what is expected ` +
+                `(${JSON.stringify(restored)}): ${JSON.stringify(step).slice(0, 1200)}`);
         }
     } catch (e) {
         problems.push(`restored: no results.json: ${e.message}`);
@@ -269,8 +284,9 @@ async function runAll() {
             const started = Date.now();
             const exit = await launch(run, dir);
             problems = judge(run, exit, dir);
-            if (!problems.length && run.restored) {
-                problems = judgeRestored(await launch(run, dir, run.restored), dir);
+            for (let index = 0; !problems.length && index < (run.restored || []).length; index++) {
+                const restored = run.restored[index];
+                problems = judgeRestored(await launch(run, dir, restored, index), dir, restored, index);
             }
             const seconds = Math.round((Date.now() - started) / 1000);
             console.log(`${problems.length ? 'FAIL' : 'PASS'}  ${run.name}  (attempt ${attempt}, ${seconds} s)`);
