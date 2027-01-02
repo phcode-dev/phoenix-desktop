@@ -424,16 +424,11 @@ function sendSingleInstanceEventToWindows(payload) {
             win.webContents.send('single-instance', payload);
         }
     });
-    // Of the project tabs only one gets the request: the tab of the project that holds the file or folder, else
-    // the active tab of the window the user used last. "targeted" tells that Phoenix instance to act on it even
-    // if it is not the primary one. What it opens then lands in its own window.
+    // For the project tabs the shell decides where each file and folder opens, see handleOpenRequest.
     const args = (payload && payload.args) || [];
     const openPaths = args.slice(1).filter(arg => typeof arg === 'string' && arg && !arg.startsWith('-'))
         .map(arg => path.resolve((payload && payload.cwd) || process.cwd(), arg));
-    const target = projectTabs.tabForOpenRequest(openPaths);
-    if (target && !target.webContents.isDestroyed()) {
-        target.webContents.send('single-instance', { ...payload, targeted: true });
-    }
+    projectTabs.handleOpenRequest(openPaths, payload);
 }
 
 // macOS: Finder "Open With", a double click on a file of ours, or a file dropped on the dock icon.

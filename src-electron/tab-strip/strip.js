@@ -215,6 +215,24 @@
         window.tabStrip.reportSize(window.innerWidth, window.innerHeight);
     }
     window.addEventListener("resize", reportSize);
+
+    // Files and folders dragged from the OS onto the strip: the shell opens a folder in a new tab and a file in
+    // the active tab.
+    function hasFiles(event) {
+        return !!event.dataTransfer && Array.prototype.indexOf.call(event.dataTransfer.types, "Files") !== -1;
+    }
+    document.addEventListener("dragover", function (event) {
+        if (hasFiles(event)) {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "copy";
+        }
+    });
+    document.addEventListener("drop", function (event) {
+        if (hasFiles(event)) {
+            event.preventDefault();
+            window.tabStrip.dropFiles(event.dataTransfer.files);
+        }
+    });
     reportSize();
 
     // Chromium works out the drag areas again only when an app-region style changes. After a zoom of the strip
