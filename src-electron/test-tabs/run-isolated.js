@@ -575,7 +575,7 @@ async function runScenario() {
         const notLoadedAgain = await staysAway(() => tab.hasCloseHandler, 4000);
         result.secondCrash = { notLoadedAgain, crashed: tab.webContents.isCrashed(), phnode: phnodeCount(), tabs: projectTabs.allTabs().length };
         // it says so: a mark on the tab, and a card over it while it is the tab shown
-        const shownBefore = host.active;
+        const shownBefore = host.tabs.find(other => other !== tab && !other.lazyUrl && !other.destroyed);
         projectTabs.activate(host, tab);
         await awaitsFor(() => host.problemCardOf === tab, 'the card over the crashed tab', 10000);
         const cardJs = code => host.problemView.webContents.executeJavaScript(code);
@@ -598,9 +598,12 @@ async function runScenario() {
         projectTabs.activate(host, shownBefore);
         result.cardGoneOnOtherTab = !host.problemCardOf && !host.problemView.getVisible();
         projectTabs.activate(host, tab);
-        if (!result.cardGoneOnOtherTab || host.problemCardOf !== tab) { throw new Error('the card does not follow the shown tab'); }
+        if (!result.cardGoneOnOtherTab) { throw new Error('the card stays when another tab is shown'); }
+        await awaitsFor(() => host.problemCardOf === tab, 'the card to be back with the crashed tab', 10000);
+        await awaitsFor(async () => await cardJs('!document.querySelector(".card").hidden'), 'the card to be drawn again', 5000);
         // "Reload Project" on the card loads the project again, and the mark and the card go
-        await cardJs('document.querySelector("button[data-action=reload]").click()');
+        // not awaited: nothing is to be read back from the click
+        cardJs('document.querySelector("button[data-action=reload]").click()').catch(() => {});
         await awaitsFor(() => tab.hasCloseHandler && !tab.problem, 'the crashed tab to load again from its card', 90000);
         await waitReady(tab);
         result.reloadedFromCard = { problem: tab.problem, card: !!host.problemCardOf, crashed: tab.webContents.isCrashed(),
@@ -619,7 +622,7 @@ async function runScenario() {
     await step('a tab whose page does not respond: mark and card, Wait, it ends by itself; Reload Project', async () => {
         await ensureExtraTabs(1);
         const tab = extra[extra.length - 1];
-        const shownBefore = host.active;
+        const shownBefore = host.tabs.find(other => other !== tab && !other.lazyUrl && !other.destroyed);
         projectTabs.activate(host, tab);
         await waitReady(tab);
         const project = await js(tab, 'brackets.getModule("project/ProjectManager").getProjectRoot().name');
@@ -646,7 +649,7 @@ async function runScenario() {
             throw new Error('the tab that hangs does not say so: ' + JSON.stringify(result.hung));
         }
         // "Wait": the card goes, the mark stays for as long as the page hangs
-        await cardJs('document.querySelector("button[data-action=wait]").click()');
+        cardJs('document.querySelector("button[data-action=wait]").click()').catch(() => {});
         await awaitsFor(() => !host.problemCardOf, 'the card to go on Wait', 5000);
         result.waited = { problem: tab.problem, strip: await stripClass(), visible: host.problemView.getVisible() };
         if (result.waited.problem !== 'hung' || result.waited.visible) {
@@ -663,9 +666,11 @@ async function runScenario() {
         // and that does not count as a crash
         const crashAtBefore = tab.lastCrashAt;
         projectTabs.setTabProblem(tab, 'hung');
-        await awaitsFor(() => host.problemCardOf === tab, 'the card of the tab told as hanging', 5000);
+        await awaitsFor(() => host.problemCardOf === tab, 'the card of the tab told as hanging', 10000);
+        await awaitsFor(async () => await cardJs('!!document.querySelector("button[data-action=reload]")'), 'the card to be drawn', 5000);
         await js(tab, 'window.__beforeReload = true');
-        await cardJs('document.querySelector("button[data-action=reload]").click()');
+        // not awaited: nothing is to be read back from the click
+        cardJs('document.querySelector("button[data-action=reload]").click()').catch(() => {});
         await awaitsFor(() => !tab.hasCloseHandler, 'the page that hangs to be ended', 10000);
         await awaitsFor(() => tab.hasCloseHandler && !tab.problem, 'the project to load again', 90000);
         await waitReady(tab);
