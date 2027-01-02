@@ -491,9 +491,8 @@ function registerWindowIpcHandlers() {
     });
 
     // Tells the shell which project a tab has open, for the tab strip and to open a project in one tab only.
-    // info: { projectPath: platform path, projectName, hasUnsavedChanges, strings, locale,
-    // reopenLastTabsAndWindows }, each one
-    // optional. Nothing to do for a normal window.
+    // info: { projectPath: platform path, projectName, hasUnsavedChanges, aiStatus, aiResult, strings, locale,
+    // reopenLastTabsAndWindows }, each one optional. Nothing to do for a normal window.
     ipcMain.handle('set-tab-info', (event, info) => {
         assertTrusted(event);
         const tab = projectTabs.tabOf(event.sender);
@@ -512,6 +511,10 @@ function registerWindowIpcHandlers() {
                 // it was closing out of sight: its unsaved changes prompt must be seen
                 projectTabs.restoreHiddenTab(tab);
             }
+        }
+        if (typeof info.aiStatus === 'string' || typeof info.aiResult === 'string') {
+            // what the AI of the tab is doing, and how a turn of it just ended, for the mark on its tab
+            projectTabs.setAiStatus(tab, info.aiStatus, info.aiResult);
         }
         if (typeof info.defaultProjectPath === 'string' && info.defaultProjectPath) {
             // what the + button of the tab strip opens

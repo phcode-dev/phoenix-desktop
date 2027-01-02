@@ -1068,6 +1068,57 @@ async function runScenario() {
         return r;
     });
 
+    await step('AI status of a tab: mark in the strip', async () => {
+        const shown = host.active, other = host.tabs.find(tab => tab !== shown && !tab.lazyUrl);
+        if (!other) { throw new Error('needs a second tab'); }
+        const ringOf = async tab => (await stripJs(host, `Object.fromEntries(Array.from(document.querySelectorAll('.ptab')).map(e =>
+            [e.dataset.id, (Array.from(e.classList).find(c => c.startsWith('ptab--ai-')) || '').replace('ptab--ai-', '')]))`))[tab.label];
+        const titleOf = async tab => (await stripJs(host, `Object.fromEntries(Array.from(document.querySelectorAll('.ptab')).map(e =>
+            [e.dataset.id, e.title]))`))[tab.label];
+        const tell = (tab, status, result) => { projectTabs.setAiStatus(tab, status, result); projectTabs.sendState(host); };
+        const ring = (tab, expected, what) => awaitsFor(async () => (await ringOf(tab)) === expected, what, 5000);
+        const seen = [];
+        // a tab that is not shown: its AI works, then needs the user, then is done
+        tell(other, 'working');
+        await ring(other, 'working', 'the ring of an AI that works');
+        tell(other, 'waiting');
+        await ring(other, 'attention', 'the ring of an AI that waits for the user');
+        tell(other, '', 'done');
+        await ring(other, 'done', 'the ring of an AI that is done');
+        seen.push(await titleOf(other));
+        if (!seen[0].startsWith(require('../shell-strings').STRINGS.TAB_AI_DONE + '\n')) { throw new Error('tooltip does not tell that the AI is done: ' + seen[0]); }
+        // done and not looked at yet comes before a new turn that works; an error is not replaced by done
+        tell(other, 'working');
+        await ring(other, 'done', 'done to stay before working');
+        tell(other, 'working', 'error');
+        tell(other, 'working', 'done');
+        await ring(other, 'attention', 'an error to stay before done');
+        // looked at: how the turn ended is seen, that the AI works is left. A window without the focus is
+        // not looked at.
+        projectTabs.activate(host, other);
+        const focused = host.win.isFocused();
+        await ring(other, focused ? 'working' : 'attention', 'the ring of the tab that is shown');
+        if (focused) {
+            // in the tab in front an end of a turn is seen at once, and what its AI waits for is on screen
+            tell(other, 'waiting', 'error');
+            await ring(other, '', 'no ring on the tab in front whose AI waits');
+            projectTabs.activate(host, shown);
+            await ring(other, 'attention', 'the ring of an AI that still waits, once the tab is left');
+        } else {
+            projectTabs.activate(host, shown);
+        }
+        tell(other, '');
+        other.aiResult = '';
+        projectTabs.sendState(host);
+        await ring(other, '', 'no ring');
+        // as Phoenix reports it
+        await js(shown, `window.electronAPI.setTabInfo({ aiStatus: 'working' })`);
+        await ring(shown, 'working', 'the ring of the shown tab, told by its page');
+        await js(shown, `window.electronAPI.setTabInfo({ aiStatus: '' })`);
+        await ring(shown, '', 'no ring on the shown tab');
+        return { focused, tooltip: seen[0] };
+    });
+
     await step('full screen keeps the strip', async () => {
         const fills = () => { const b = host.active.view.getBounds(), c = host.win.getContentSize();
             return Math.abs(b.width - c[0]) <= 2 && Math.abs(b.y + b.height - c[1]) <= 2; };

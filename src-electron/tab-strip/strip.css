@@ -213,6 +213,29 @@ html, body {
     border-radius: 50%;
     background: currentColor;
 }
+/* What the AI of the tab is doing, in the place of the folder icon, so that the mark of a tab does not move
+   as its state changes. It works: three dots, quiet and still, as it asks nothing. It needs the user: an
+   amber speech bubble, and the name of the tab bright and bold (the one loud state). It is done and was not
+   looked at yet: a green speech bubble. */
+.ptab-working { position: relative; width: 13px; height: 13px; }
+.ptab-working::before {
+    content: "";
+    position: absolute;
+    top: 5px;
+    left: 0;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: #8ab4f8;
+    box-shadow: 5px 0 0 #8ab4f8, 10px 0 0 #8ab4f8;
+}
+.ptab--ai-attention { color: #fff; }
+.ptab--ai-attention .ptab-label { font-weight: 600; }
+.ptab--ai-attention .ptab-bubble { color: #f5a623; }
+.ptab--ai-done .ptab-bubble { color: #57c27a; }
+.ptab--active .ptab-bubble { opacity: 1; }
+.ptab-bubble-mark { stroke: #1b1b1b; }
+.ptab-bubble-dot { fill: #1b1b1b; }
 
 /* The app updater at the right end of the strip. A chip while its page has something to tell: the text and a
    dot in the colour of the state, and the progress of a download as a line at its lower edge. */
