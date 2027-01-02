@@ -62,7 +62,7 @@ jobs:
           echo "tag=${TAG_PREFIX}${version}" >> "$GITHUB_OUTPUT"
       - name: create release
         id: create-release
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           PACKAGE_VERSION: ${{ steps.version.outputs.version }}
           GIT_TAG_NAME: ${{ steps.version.outputs.tag }}
@@ -279,7 +279,7 @@ jobs:
     steps:
       - name: publish release
         id: publish-release
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           release_id: ${{ needs.create-release.outputs.release_id }}
           GIT_TAG_NAME: ${{ needs.create-release.outputs.tag }}
